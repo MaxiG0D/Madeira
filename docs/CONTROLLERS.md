@@ -390,6 +390,7 @@ user sees are opt-in (only `1` enables); the others are on unless set to `0`:
 | `MADEIRA_WGI_HOST_PADS` | on | `0`: Windows.Gaming.Input lists no controllers (ml2171) |
 | `MADEIRA_XINPUT_ENABLE_FOREGROUND` | on | `0`: a game's XInputEnable(FALSE) zeroes the pad even while its window is in front (ml2115) |
 | `MADEIRA_XINPUT_SLOT0_RECONNECT` | on | `0`: a reconnected player 1 stays in the slot it landed in (ml2172) |
+| `MADEIRA_XINPUT_DEVNOTIFY` | on | `0`: no WM_DEVICECHANGE when a pad connects or disconnects mid-game (ml2173) |
 | `MADEIRA_CLICK_FOCUS` | on | `0`: a tap or click on an already active window leaves its keyboard focus as it is (ml2181, "Keyboard focus" below) |
 
 `[controls-layout] ml1970` logs layout loads, saves, creation and deletion
@@ -457,6 +458,21 @@ emptied and exactly one controller joined another slot within the last 5 s,
 it is moved to slot 0 (`[xinput] ml2172 slot=N moved to slot 0`); a second
 player's pad that has been connected longer keeps its slot.
 `env.MADEIRA_XINPUT_SLOT0_RECONNECT = 0` leaves it where it landed.
+
+A pad connected after the game started (ml2173): Windows sends every
+top-level window WM_DEVICECHANGE (DBT_DEVNODES_CHANGED) when a device comes or
+goes, and some input layers only look at an empty XInput slot after it.
+Unreal Engine's XInput layer is one: it polls only the slots it saw connected
+and calls XInputGetState for the others only after that message, so a pad
+paired once the game was running was never seen (Queen's Domain). A Madeira
+session runs no PlugPlay service, so nothing sent it. xinput's update thread
+(started the first time a game asks about an empty slot) now reads the host
+slots every 250 ms and, when the set of connected pads changes, posts that
+message to the process's top-level windows. Logged as `[xinput] ml2173 pad
+watcher started` and `[xinput] ml2173 host pads 0x0 -> 0x1: ... posted to N
+window(s)` (16 lines per process). `env.MADEIRA_XINPUT_DEVNOTIFY = 0` turns it
+off. Games that read pads only through DirectInput or RegisterDeviceNotification
+interface arrivals are not covered by this.
 
 Controller-driven navigation of the app itself,
 shaped (non-round) controls, a layout-wide size slider and a movable top bar
