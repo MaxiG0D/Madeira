@@ -272,25 +272,6 @@ final class CouchFocus: ObservableObject {
             : GCController.controllers().first { $0.extendedGamepad != nil }
     }
 
-    /// The SF Symbol the connected pad draws for a button (✕ on a DualSense, A on an Xbox pad).
-    func symbol(for button: CouchButton) -> String? {
-        guard let g = pad?.extendedGamepad else { return nil }
-        let element: GCControllerButtonInput?
-        switch button {
-        case .a: element = g.buttonA
-        case .b: element = g.buttonB
-        case .x: element = g.buttonX
-        case .y: element = g.buttonY
-        case .lb: element = g.leftShoulder
-        case .rb: element = g.rightShoulder
-        case .lt: element = g.leftTrigger
-        case .rt: element = g.rightTrigger
-        case .menu: element = g.buttonMenu
-        case .options: element = g.buttonOptions
-        }
-        return element?.sfSymbolsName
-    }
-
     private func poll() {
         let now = CACurrentMediaTime()
         guard let controller = pad, let g = controller.extendedGamepad else {
@@ -477,46 +458,57 @@ struct CouchTouchSpy: UIViewRepresentable {
 
 // MARK: - Pieces
 
-/// A controller button as the connected pad draws it.
+/// A controller button, drawn as an Xbox pad labels it whatever pad is connected: the
+/// face buttons as dark discs with their coloured letters, the bumpers and triggers as
+/// light caps, Menu and View as their marks.
 struct CouchGlyph: View {
     let button: CouchButton
     var size: CGFloat = 26
-    @ObservedObject private var focus = CouchFocus.shared
 
     var body: some View {
-        if let name = focus.symbol(for: button), UIImage(systemName: name) != nil {
-            Image(systemName: name)
-                .font(.system(size: size * 0.92, weight: .semibold))
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(Couch.ground, Couch.text)
-                .frame(height: size)
-        } else {
-            Text(fallback)
-                .font(.system(size: size * 0.46, weight: .heavy))
-                .foregroundStyle(Couch.ground)
-                .padding(.horizontal, fallback.count > 1 ? size * 0.24 : 0)
-                .frame(minWidth: size, minHeight: size)
-                .background(Couch.text, in: Capsule())
+        switch button {
+        case .a: face("A", Color(couch: 0x6CC24A))
+        case .b: face("B", Color(couch: 0xF0584A))
+        case .x: face("X", Color(couch: 0x3F97EA))
+        case .y: face("Y", Color(couch: 0xF5C531))
+        case .lb: cap("LB")
+        case .rb: cap("RB")
+        case .lt: cap("LT")
+        case .rt: cap("RT")
+        case .menu: mark("line.3.horizontal")
+        case .options: mark("rectangle.on.rectangle")
         }
     }
 
-    private var fallback: String {
-        switch button {
-        case .a: return "A"
-        case .b: return "B"
-        case .x: return "X"
-        case .y: return "Y"
-        case .lb: return "LB"
-        case .rb: return "RB"
-        case .lt: return "LT"
-        case .rt: return "RT"
-        case .menu: return "≡"
-        case .options: return "⧉"
-        }
+    private func face(_ letter: String, _ colour: Color) -> some View {
+        Text(letter)
+            .font(.system(size: size * 0.56, weight: .heavy, design: .rounded))
+            .foregroundStyle(colour)
+            .frame(width: size, height: size)
+            .background(Circle().fill(Color(couch: 0x23262C)))
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+    }
+
+    private func cap(_ label: String) -> some View {
+        Text(label)
+            .font(.system(size: size * 0.42, weight: .heavy, design: .rounded))
+            .foregroundStyle(Couch.ground)
+            .padding(.horizontal, size * 0.28)
+            .frame(minWidth: size * 1.35, minHeight: size * 0.82)
+            .background(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).fill(Couch.text))
+    }
+
+    private func mark(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.42, weight: .bold))
+            .foregroundStyle(Couch.text)
+            .frame(width: size, height: size)
+            .background(Circle().fill(Color(couch: 0x23262C)))
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
     }
 }
 
-/// The bottom bar: what the buttons do on this screen. Shown only while the pad is in use.
+/// The bottom bar: what the buttons do on this screen. Shown while a pad is connected.
 struct CouchHintBar: View {
     @ObservedObject private var focus = CouchFocus.shared
     var body: some View {
@@ -532,9 +524,9 @@ struct CouchHintBar: View {
         }
         .padding(.horizontal, Couch.margin)
         .frame(height: 56)
-        .opacity(focus.usingController ? 1 : 0)
+        .opacity(focus.padName != nil || focus.usingController ? 1 : 0)
         .animation(.easeInOut(duration: 0.2), value: focus.hints)
-        .animation(.easeInOut(duration: 0.25), value: focus.usingController)
+        .animation(.easeInOut(duration: 0.25), value: focus.padName)
         .allowsHitTesting(false)
     }
 }
@@ -615,7 +607,7 @@ struct CouchShoulder: View {
     @ObservedObject private var focus = CouchFocus.shared
     var body: some View {
         CouchGlyph(button: button, size: 22)
-            .opacity(focus.usingController ? 0.9 : 0)
-            .animation(.easeInOut(duration: 0.2), value: focus.usingController)
+            .opacity(focus.padName != nil || focus.usingController ? 1 : 0)
+            .animation(.easeInOut(duration: 0.2), value: focus.padName)
     }
 }
