@@ -737,10 +737,10 @@ enum DockInstallers {
     /// and start a Windows service of its own (DockGameSession.isMicrosoftKey; the game session's
     /// service manager decision reads this).
     private(set) static var thirdPartyInstalls = 0
-    nonisolated static let restartWords = "To start the game, restart Madeira: swipe it away in the app switcher, open it again and start the game."
+    nonisolated static let restartWords = "To start the game, restart Playbox: swipe it away in the app switcher, open it again and start the game."
     /// What the starting screen says once the installs ended, until the session has closed (the
     /// wineserver writes the registry to disk as it stops; Madeira asks for the restart then).
-    nonisolated static let closingWords = "This session now closes. Madeira asks you to restart it when it has; wait for that."
+    nonisolated static let closingWords = "This session now closes. Playbox asks you to restart it when it has; wait for that."
     /// madeira-bcd: the game's lines a session of one-time installs runs without. Social Club's
     /// layout 2 (env.MADEIRA_SC_PA_POOLS) and RDR2's hold (env.MADEIRA_RDR2_VA_HOLD) take the
     /// 4 GB slots 32-bit programs run in, so the Visual C++ setups' second 32-bit process could
@@ -1182,7 +1182,7 @@ enum DockInstallers {
         } else {
             note = DockInstallScripts.note(items)
             if installsOnly {
-                note = (note.map { $0 + " " } ?? "") + "This start runs only them; afterwards restart Madeira and start the game again."
+                note = (note.map { $0 + " " } ?? "") + "This start runs only them; afterwards restart Playbox and start the game again."
             } else if serverSync && madsyncConfigured {
                 note = (note.map { $0 + " " } ?? "") + "This start uses Wine's standard synchronization instead of madsync; the next start uses madsync again."
             }
@@ -1329,7 +1329,7 @@ enum DockInstallers {
     /// owner's words (2026-10-12): all succeeded, or the count and the failed programs. `ended`
     /// is poll's text, nil when the batch never ended.
     static func restartNotice(_ ended: String?) -> String {
-        if allSucceeded { return "One-time installs completed successfully. Close Madeira and open it again to play the game." }
-        return (ended ?? "One-time installs ended.") + "\nClose Madeira and open it again to play the game."
+        if allSucceeded { return "One-time installs completed successfully. Close Playbox and open it again to play the game." }
+        return (ended ?? "One-time installs ended.") + "\nClose Playbox and open it again to play the game."
     }
 }

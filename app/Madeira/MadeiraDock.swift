@@ -169,7 +169,7 @@ enum MadeiraDock {
 
     /// Everything a launch needs, checked before any sign-in is handed over.
     static func validate(_ game: DockGame, drive: URL, bundled: Bool = MadeiraDock.bundled) throws {
-        guard bundled else { throw DockError.message("Madeira Dock is not built into this app. Run build/madeira-dock/build.sh.") }
+        guard bundled else { throw DockError.message("Playbox Dock is not built into this app. Run build/madeira-dock/build.sh.") }
         guard validAppID(game.id), validFolderName(game.installDir) else {
             throw DockError.message("This game's Steam install record is invalid.")
         }
@@ -195,7 +195,7 @@ enum MadeiraDock {
               secret.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95].contains($0) }),
               steamID >> 56 == 1, (steamID >> 52) & 15 == 1, (steamID >> 32) & 0xfffff == 1,
               steamID & 0xffffffff != 0, validAppID(appID) else {
-            throw DockError.message("Your Steam sign-in cannot be handed to Dock. Sign in to Steam again in Madeira.")
+            throw DockError.message("Your Steam sign-in cannot be handed to Dock. Sign in to Steam again in Playbox.")
         }
         var data = Data("MDOCK001".utf8)
         func append(_ value: UInt64, bytes: Int) {
@@ -240,9 +240,9 @@ enum MadeiraDock {
             guard let result, result != 0 else { return nil }
             if result == 30 {
                 if fields["session-unsupported-client"] == "1" || fields["session-user-method-mismatch"] != nil {
-                    return "Madeira Dock does not support this Steam client build. Dock only drives client builds it has verified; the log has the client fingerprint and the failed check."
+                    return "Playbox Dock does not support this Steam client build. Dock only drives client builds it has verified; the log has the client fingerprint and the failed check."
                 }
-                return "Madeira Dock could not initialize the Steam session (code 30). Export the log to identify the failed check."
+                return "Playbox Dock could not initialize the Steam session (code 30). Export the log to identify the failed check."
             }
             // The host waits 90 s after sign-in for Valve's client to count the game
             // among the account's subscriptions (madeira-dock src/session.c).
@@ -258,16 +258,16 @@ enum MadeiraDock {
             // Offline start (madeira-dock docs/OFFLINE.md): Valve's client decides.
             if result == 50 {
                 return fields["session-offline-abi"] == "0"
-                    ? "There is no connection, and this Steam client build cannot be started offline by Madeira Dock. Connect to the internet and try again."
+                    ? "There is no connection, and this Steam client build cannot be started offline by Playbox Dock. Connect to the internet and try again."
                     : "There is no connection, and Steam has nothing saved to sign this account in offline. Start a game once while online; Steam then allows offline starts until its offline sign-in expires."
             }
             if result == 51 { return "There is no connection, and Steam refused to sign in offline. Connect to the internet and start the game once. Export the log if it happens again." }
             if result == 52 { return "Steam signed in offline, but what it has saved does not list this game. Start this game once while online, then it can be played offline." }
             if result == 37 {
                 if fields["session-native-handoff-app-mismatch"] == "1" {
-                    return "Madeira Dock received a sign-in transfer for a different launch. Close the session and try again."
+                    return "Playbox Dock received a sign-in transfer for a different launch. Close the session and try again."
                 }
-                return "Madeira Dock could not read the one-use Steam sign-in transfer. Steam has not checked the login yet. Export the log before trying again."
+                return "Playbox Dock could not read the one-use Steam sign-in transfer. Steam has not checked the login yet. Export the log before trying again."
             }
             // Valve's client could not prepare the game's per-user executable.
             if result == 49 {
@@ -276,7 +276,7 @@ enum MadeiraDock {
                 case 0: return "Steam did not start preparing this game's executable. Verify the game's files with Steam, then try again."
                 case 10: return "Steam is busy with this game (updating or running). Try again in a moment."
                 case -4: return "Steam's Windows service manager could not be started, so Steam could not prepare this game's executable."
-                case -5: return "Steam's Windows service is not installed in Madeira's Windows setup, so Steam could not prepare this game's executable."
+                case -5: return "Steam's Windows service is not installed in Playbox's Windows setup, so Steam could not prepare this game's executable."
                 default: return "Steam could not prepare this game's executable for your account (code \(fields["ceg-result"] ?? "?"))."
                 }
             }
@@ -296,7 +296,7 @@ enum MadeiraDock {
                let reason = Self.launchRefusal(error, waited: result == 48) {
                 return reason
             }
-            return "Madeira Dock could not complete the Steam launch (code \(result)). Export the log before trying again."
+            return "Playbox Dock could not complete the Steam launch (code \(result)). Export the log before trying again."
         }
 
         /// Valve's own launch refusal (EAppUpdateError) in words. Numbers only
@@ -309,11 +309,11 @@ enum MadeiraDock {
             case 17, 19, 20:
                 return waited
                     ? "Steam could not finish installing content this game needs. Try again later."
-                    : "Steam needs to install or update content this game depends on before it can start. Start the game again to let Madeira Dock wait for Steam."
+                    : "Steam needs to install or update content this game depends on before it can start. Start the game again to let Playbox Dock wait for Steam."
             case 18: return "Steam does not see this game as installed."
             case 28: return "Steam could not find the game's executable."
             // Steam's CreateProcess for the game failed: Madeira could not load the program.
-            case 29: return "Steam started this game's program, but Madeira could not load it (Steam reports an invalid platform). Export the log: it names the reason."
+            case 29: return "Steam started this game's program, but Playbox could not load it (Steam reports an invalid platform). Export the log: it names the reason."
             case 22, 23, 24: return "Steam could not read this game's configuration. Try again."
             case 25: return "Steam says this game is not released yet."
             case 26: return "Steam says this game is not available in your region."
@@ -439,7 +439,7 @@ enum MadeiraDock {
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
         let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard descriptor >= 0 else { throw DockError.message("Madeira could not create Dock's private sign-in transfer.") }
+        guard descriptor >= 0 else { throw DockError.message("Playbox could not create Dock's private sign-in transfer.") }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         do {
             try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)

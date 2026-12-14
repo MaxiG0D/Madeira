@@ -371,7 +371,7 @@ struct EAGameSheet: View {
                             }
                         }
                         if let freeSpace { LabeledContent("Free space on this device", value: ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)) }
-                        Text("Games download directly from EA with your account into C:\\Program Files\\EA Games. Keep Madeira open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running. Games with EA's anti-cheat (Battlefield 2042 and later, EA SPORTS FC) cannot run in Madeira.")
+                        Text("Games download directly from EA with your account into C:\\Program Files\\EA Games. Keep Playbox open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running. Games with EA's anti-cheat (Battlefield 2042 and later, EA SPORTS FC) cannot run in Playbox.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else {
@@ -464,7 +464,7 @@ struct EAEntrySection: View {
         } header: {
             Text("EA app")
         } footer: {
-            Text("Madeira starts the game the way the EA app would: it fetches the game's licence for your account, and stands in for the EA app's local service while the game runs. There is no EA app in Madeira, so friends, the overlay and cloud saves are not available.")
+            Text("Playbox starts the game the way the EA app would: it fetches the game's licence for your account, and stands in for the EA app's local service while the game runs. There is no EA app in Playbox, so friends, the overlay and cloud saves are not available.")
         }
         .task(id: id) { await ea.checkForUpdate(id) }
         .confirmationDialog("Uninstall \(entry.title)? Its downloaded files are deleted from this device. Saves stored elsewhere are kept.",
@@ -495,7 +495,7 @@ struct EASettingsSection: View {
         } header: {
             Text("EA app")
         } footer: {
-            Text("Madeira keeps an EA sign-in token in this device's Keychain, for this device only. Signing out removes it; installed games stay, but need the sign-in to start.")
+            Text("Playbox keeps an EA sign-in token in this device's Keychain, for this device only. Signing out removes it; installed games stay, but need the sign-in to start.")
         }
         .onAppear { ea.start() }
         .confirmationDialog("Sign out of EA?", isPresented: $confirmSignOut, titleVisibility: .visible) {

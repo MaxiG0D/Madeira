@@ -249,7 +249,7 @@ enum SaveBackup {
         let users = drive.appendingPathComponent("users", isDirectory: true)
         guard fm.fileExists(atPath: users.path) else { throw LibraryError.message("There is no Windows drive yet.") }
         let stamp = DateFormatter(); stamp.dateFormat = "yyyy-MM-dd_HH-mm"
-        let out = fm.temporaryDirectory.appendingPathComponent("Madeira-saves-\(stamp.string(from: Date())).zip")
+        let out = fm.temporaryDirectory.appendingPathComponent("Playbox-saves-\(stamp.string(from: Date())).zip")
         try? fm.removeItem(at: out)
         let zip = try SaveZipWriter(url: out)
         var leftOut = 0

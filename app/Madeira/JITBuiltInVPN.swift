@@ -79,7 +79,7 @@ import NetworkExtension
                 let existingProto = manager.protocolConfiguration as? NETunnelProviderProtocol
                 let needsSave = existing == nil
                     || !manager.isEnabled
-                    || manager.localizedDescription != "Madeira JIT"
+                    || manager.localizedDescription != "Playbox JIT"
                     || existingProto?.providerBundleIdentifier != tunnelID
                     || existingProto?.serverAddress != LoopbackProbe.address
 
@@ -87,7 +87,7 @@ import NetworkExtension
                 proto.providerBundleIdentifier = tunnelID
                 proto.serverAddress = LoopbackProbe.address
                 manager.protocolConfiguration = proto
-                manager.localizedDescription = "Madeira JIT"
+                manager.localizedDescription = "Playbox JIT"
                 manager.isEnabled = true
 
                 let beginTunnel = {

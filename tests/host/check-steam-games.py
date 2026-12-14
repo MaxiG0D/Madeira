@@ -76,7 +76,7 @@ detail = library[library.index('struct LibraryDetail: View {'):library.index('st
 steam_section = games[games.index('struct SteamEntrySection'):]
 require('SteamEntrySection(entry: $entry)' in detail and 'if entry.steamAppID != nil {' in detail,
         'Game details: the Steam section for a Steam game')
-for label in ['"Start with"', '"Madeira Dock"', '"Smaller JIT pool (512 MB) for this launch"', '"One-time installs"',
+for label in ['"Start with"', '"Playbox Dock"', '"Smaller JIT pool (512 MB) for this launch"', '"One-time installs"',
               '"Run at next start"', '"Skip"', '"Repair installed files"', '"Uninstall"', '"App ID"',
               '"Free space where the game is installed"', '"Pause update"', '"Resume update"', '"The game"', '"Program"', '"Choose…"']:
     require(label in steam_section, f'Steam section: {label}')
@@ -100,7 +100,7 @@ require('@ViewBuilder private func pills(_ status: SteamGamesRules.Status, _ ent
         'if status.showsFormat, let entry {\n            LibraryBadges(entry: entry, note: status.badge)' in cell and
         '} else if let text = status.badge {\n            badge(text)' in cell and
         cell.count('pills(status, entry)') == 3 and '.label' not in cell and
-        '"Madeira Dock"' not in rules and '"Steam"' not in rules,
+        '"Playbox Dock"' not in rules and '"Steam"' not in rules,
         "an installed game's card shows the library pills (and Update), any other state its own pill, in all three "
         "layouts (dense list, list, grid); no Dock or Steam pill")
 badges = library[library.index('struct LibraryBadges: View {'):library.index('struct LibraryStatus: View {')]

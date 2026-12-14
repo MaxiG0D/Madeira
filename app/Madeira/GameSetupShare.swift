@@ -161,8 +161,8 @@ struct GameSetup {
         case notASetup, newerVersion(Int)
         var errorDescription: String? {
             switch self {
-            case .notASetup: return "This isn't a Madeira setup."
-            case .newerVersion: return "This setup was made by a newer Madeira. Update Madeira to apply it."
+            case .notASetup: return "This isn't a Playbox setup."
+            case .newerVersion: return "This setup was made by a newer Playbox. Update Playbox to apply it."
             }
         }
     }
@@ -431,7 +431,7 @@ struct GameSetupShareSheet: View {
                         }
                         .disabled(text == nil)
                     } footer: {
-                        Text("Send the file, or paste the text in a chat. On the other device, open the file with Madeira, or open the game's details and tap Apply Shared Setup.")
+                        Text("Send the file, or paste the text in a chat. On the other device, open the file with Playbox, or open the game's details and tap Apply Shared Setup.")
                     }
                 }
             }
@@ -442,7 +442,7 @@ struct GameSetupShareSheet: View {
                     let made = try GameSetup(entry: entry)
                     setup = made
                     file = try made.temporaryFile()
-                    text = "\(made.title) setup for Madeira: " + (try made.text())
+                    text = "\(made.title) setup for Playbox: " + (try made.text())
                 } catch {
                     self.error = "This game's setup could not be saved: \(error.localizedDescription)"
                 }

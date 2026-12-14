@@ -264,7 +264,7 @@ struct LibraryGridPageModel: Equatable {
             return
         } else if inputs.others.isEmpty {
             let text = inputs.search.isEmpty
-                ? L("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe.")
+                ? L("Copy a game's folder into Playbox › wine › drive_c with the Files app, then tap + and choose its .exe.")
                 : L("No other games match your search.")
             append(.fixed(.note(id: "others", text: text)), spacing: LibraryGridGeometry.sectionSpacing)
         } else {
@@ -604,7 +604,7 @@ struct LibraryGridPage: View {
         case .notInstalledToggle(let count, _):
             return AnyView(LibraryGridNotInstalledToggle(count: count))
         case .emptyLibrary:
-            return AnyView(ContentUnavailableView("Make yourself at home", systemImage: "gamecontroller", description: Text("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe.")))
+            return AnyView(ContentUnavailableView("Make yourself at home", systemImage: "gamecontroller", description: Text("Copy a game's folder into Playbox › wine › drive_c with the Files app, then tap + and choose its .exe.")))
         case .store(.gog, _):
             return AnyView(GOGGamesSection(search: search, layout: layout, width: width, open: open, inGrid: true))
         case .store(.itch, _):

@@ -833,7 +833,7 @@ check(R.recommendation(windowsPath: "", steamAppID: nil) == nil && R.recommendat
 let standardLines = GameProfile.parse(R.standard.config).count
 check(standardLines == 1 && R.note(R.standard).contains("standard settings: 1 config line (")
       && R.question(R.standard).contains("standard settings"), R.note(R.standard))
-check(R.note(R.standard, desktop: true).hasPrefix("Madeira recommends its standard settings for the Desktop: 1 config line (")
+check(R.note(R.standard, desktop: true).hasPrefix("Playbox recommends its standard settings for the Desktop: 1 config line (")
       && R.question(R.standard, desktop: true).contains("the Desktop's config"), R.note(R.standard, desktop: true))
 
 // First sight, the player's changes, newer lists and Reset to Recommended.

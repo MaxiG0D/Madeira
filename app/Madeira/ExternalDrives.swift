@@ -228,7 +228,7 @@ final class ExternalDrives: ObservableObject {
     func add(_ url: URL) throws {
         if let loadFailure { throw loadFailure }
         guard wine_process_is_running() == 0 else { throw LibraryError.message("Close the running game before adding a drive.") }
-        guard url.startAccessingSecurityScopedResource() else { throw LibraryError.message("Madeira could not open that folder.") }
+        guard url.startAccessingSecurityScopedResource() else { throw LibraryError.message("Playbox could not open that folder.") }
         let bookmark: Data
         do { bookmark = try url.bookmarkData() } catch { url.stopAccessingSecurityScopedResource(); throw error }
         let used = Set(folders.map(\.letter))
@@ -453,7 +453,7 @@ struct ExternalDrivesSection: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         } header: { Text("External drives") } footer: {
-            Text("Pick a folder on a USB or SSD drive, or a whole drive that already has games on it. Windows sees it as a drive letter and as C:\\External\\<name>. Find games adds the games on it to the library; Steam libraries on it (steamapps or SteamLibrary) show up in the Steam section. Install Steam games on picks where new Steam downloads go by default (each install can still pick another place); on a drive they go into <name>\\SteamLibrary. Unplugging the drive while a game runs will close it. Restart Madeira after adding a folder for Windows to list the new drive.")
+            Text("Pick a folder on a USB or SSD drive, or a whole drive that already has games on it. Windows sees it as a drive letter and as C:\\External\\<name>. Find games adds the games on it to the library; Steam libraries on it (steamapps or SteamLibrary) show up in the Steam section. Install Steam games on picks where new Steam downloads go by default (each install can still pick another place); on a drive they go into <name>\\SteamLibrary. Unplugging the drive while a game runs will close it. Restart Playbox after adding a folder for Windows to list the new drive.")
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             do {
@@ -467,7 +467,7 @@ struct ExternalDrivesSection: View {
                             titleVisibility: .visible, presenting: removing) { folder in
             Button("Remove", role: .destructive) { drives.remove(folder.id) }
         } message: { _ in
-            Text("Madeira forgets this drive and removes its games from the library. The files on the drive are kept.")
+            Text("Playbox forgets this drive and removes its games from the library. The files on the drive are kept.")
         }
         .sheet(item: $scanning) { folder in
             if let root = drives.mounted[folder.id] { ExternalGamesSheet(folder: folder, root: root.resolvingSymlinksInPath()) }
@@ -769,7 +769,7 @@ extension URL {
             }
             guard registered else { LogStore.shared.log("[move] background task refused"); return }
         }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: "Madeira")
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: "Playbox")
         request.strategy = .fail
         do { try BGTaskScheduler.shared.submit(request) } catch { LogStore.shared.log("[move] background task not submitted") }
     }
@@ -780,7 +780,7 @@ extension URL {
         self.task = task
         task.progress.totalUnitCount = 1000
         task.progress.completedUnitCount = Int64(fraction * 1000)
-        task.updateTitle(title, subtitle: "Madeira")
+        task.updateTitle(title, subtitle: "Playbox")
         task.expirationHandler = { LogStore.shared.log("[move] background time ended") }
     }
 
@@ -788,7 +788,7 @@ extension URL {
         fraction = value
         if #available(iOS 26.0, *), let task = task as? BGContinuedProcessingTask {
             task.progress.completedUnitCount = Int64(min(1, value) * 1000)
-            task.updateTitle(title, subtitle: "\(Int(min(1, value) * 100))% · Madeira")
+            task.updateTitle(title, subtitle: "\(Int(min(1, value) * 100))% · Playbox")
         }
     }
 

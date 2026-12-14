@@ -162,7 +162,7 @@ struct GOGSignInCard: View {
                 Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 30)).foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Sign in to GOG").font(.headline)
-                    Text("See your GOG games here and install them without leaving Madeira.")
+                    Text("See your GOG games here and install them without leaving Playbox.")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
@@ -374,7 +374,7 @@ struct GOGGameSheet: View {
                             }
                         }
                         if let freeSpace { LabeledContent("Free space on this device", value: ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)) }
-                        Text("Games download directly from GOG with your account into C:\\GOG Games, with the DLC you own. Keep Madeira open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running.")
+                        Text("Games download directly from GOG with your account into C:\\GOG Games, with the DLC you own. Keep Playbox open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else {
@@ -432,7 +432,7 @@ struct GOGSetupRows: View {
         let programs = record.setup ?? []
         let notes = record.setupNotes ?? []
         if record.setup == nil {
-            Text("Installed before Madeira added GOG's redistributables. Repair installed files adds them.")
+            Text("Installed before Playbox added GOG's redistributables. Repair installed files adds them.")
                 .font(.caption).foregroundStyle(.secondary)
         } else if !programs.isEmpty || !notes.isEmpty {
             DisclosureGroup("Redistributables (\(programs.count + notes.count))") {
@@ -516,7 +516,7 @@ struct GOGEntrySection: View {
         } header: {
             Text("GOG")
         } footer: {
-            Text("The game starts its own program in Wine, as GOG Galaxy would. Madeira stands in for GOG Galaxy while the game runs, so a game that uses Galaxy gets its achievements and stats. Galaxy cloud saves are not available yet.")
+            Text("The game starts its own program in Wine, as GOG Galaxy would. Playbox stands in for GOG Galaxy while the game runs, so a game that uses Galaxy gets its achievements and stats. Galaxy cloud saves are not available yet.")
         }
         .task(id: id) {
             if let record = gog.installed[id] {
@@ -568,7 +568,7 @@ struct GOGSettingsSection: View {
         } header: {
             Text("GOG")
         } footer: {
-            Text("Madeira keeps a GOG sign-in token in this device's Keychain, for this device only. Signing out removes it; installed games stay and still play.")
+            Text("Playbox keeps a GOG sign-in token in this device's Keychain, for this device only. Signing out removes it; installed games stay and still play.")
         }
         .onAppear { gog.start() }
         .confirmationDialog("Sign out of GOG?", isPresented: $confirmSignOut, titleVisibility: .visible) {

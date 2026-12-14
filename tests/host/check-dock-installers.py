@@ -471,7 +471,7 @@ func pe(_ url: URL, machine: UInt16) throws {
         require(!DockInstallers.serverSync && ((try? String(contentsOf: drive.appendingPathComponent("madeira-dock-installers.cmd"), encoding: .utf8)) ?? "").contains("--start-services")
                 && !(DockInstallers.note ?? "").contains("standard synchronization"),
                 "no inproc-sync (fastsync, the default engine): the service step runs, no madsync note")
-        require((DockInstallers.note ?? "").contains("This start runs only them; afterwards restart Madeira and start the game again.")
+        require((DockInstallers.note ?? "").contains("This start runs only them; afterwards restart Playbox and start the game again.")
                 && logged("this session runs only the one-time installs"),
                 "MADEIRA_DOCK_INSTALL_SEPARATE (on by default): a start that runs installers runs only them")
         unsetenv("MADEIRA_DOCK_INSTALL_SERVER_SYNC")

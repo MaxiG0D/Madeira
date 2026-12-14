@@ -939,7 +939,7 @@ final class SteamOwnedLibrary: ObservableObject {
             }
             var begin = ProtobufEncoder()
             begin.writeUInt32(fieldNumber: 1, value: UInt32(appID))          // appid
-            begin.writeString(fieldNumber: 2, value: "Madeira")              // machine_name
+            begin.writeString(fieldNumber: 2, value: "Playbox")              // machine_name
             for entry in wanted { begin.writeString(fieldNumber: 3, value: entry.path) }   // files_to_upload
             begin.writeUInt64(fieldNumber: 5, value: Self.cloudClientID)     // client_id
             begin.writeUInt64(fieldNumber: 6, value: UInt64(context.info.buildID))   // app_build_id
@@ -1273,7 +1273,7 @@ final class SteamOwnedLibrary: ObservableObject {
         let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !code.isEmpty, code.utf8.count <= 256, appID > 0, appID <= Int(UInt32.max) else { return ([], nil) }
         guard Self.enabled, signedIn else { return ([], "Sign in to Steam to enter a beta code.") }
-        guard !inSession else { return ([], "Close the game first: Steam checks the code over Madeira's own connection.") }
+        guard !inSession else { return ([], "Close the game first: Steam checks the code over Playbox's own connection.") }
         do {
             let opened = try await fetcher.checkBetaCode(appID: UInt32(appID), code: code).keys.sorted()
             if !opened.isEmpty {
@@ -1452,7 +1452,7 @@ final class SteamOwnedLibrary: ObservableObject {
                 handleSessionError(error, context: "depot")
                 outcome = .failed(SteamSignIn.message(error))
             } else if let missing = error as? SteamDriveMissing {
-                let message = "\(missing.name) is not connected. Plug it in and restart Madeira, or choose This iPhone under Settings › External drives."
+                let message = "\(missing.name) is not connected. Plug it in and restart Playbox, or choose This iPhone under Settings › External drives."
                 downloads[appID]?.state = .failed(message)
                 SteamLog.event("[steam-depot] failed app=\(appID) reason=drive-missing")
                 outcome = .failed(message)

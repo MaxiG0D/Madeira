@@ -319,7 +319,7 @@ enum ProfileUnification {
         }
         LogStore.shared.log("[profile] one Windows profile: \(rewritten) registry path(s) now name the unix user's folder; "
             + "\(moved) item(s) copied from the template profile, \(collisions) collision(s) kept newer"
-            + (collisions > 0 ? " (older copies in Files › Madeira › Profile Merge Backups; Steam Cloud record reset)" : ""),
+            + (collisions > 0 ? " (older copies in Files › Playbox › Profile Merge Backups; Steam Cloud record reset)" : ""),
             level: .success)
     }
 

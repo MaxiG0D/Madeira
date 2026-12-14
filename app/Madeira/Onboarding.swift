@@ -322,20 +322,20 @@ struct OnboardingView: View {
             Image(systemName: "gamecontroller.fill").font(.system(size: 52)).foregroundStyle(.tint).accessibilityHidden(true)
             if model.since > 0 {
                 // After an update: only the pages added since this device last ran setup.
-                Text("New in Madeira").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text("Since you last ran setup, Madeira has something new to set up:").font(.title3)
+                Text("New in Playbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text("Since you last ran setup, Playbox has something new to set up:").font(.title3)
             } else {
-                Text("Welcome to Madeira").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                Text("Madeira runs Windows games on your \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone").")
+                Text("Welcome to Playbox").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                Text("Playbox runs Windows games on your \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone").")
                     .font(.title3)
                 Text("A few optional steps get you ready:").foregroundStyle(.secondary)
             }
             let pages = model.steps
             let offered: [LocalizedStringKey] =
-                (pages.contains(.localDevVPN) ? ["Install LocalDevVPN, which Madeira enables JIT through."] : [])
-                + (pages.contains(.jit) ? ["Choose how Madeira enables JIT."] : [])
-                + (pages.contains(.signIn) ? ["Sign in to Steam in Madeira."] : [])
-                + (pages.contains(.dockClient) ? ["Download Valve's Steam client components for Madeira Dock."] : [])
+                (pages.contains(.localDevVPN) ? ["Install LocalDevVPN, which Playbox enables JIT through."] : [])
+                + (pages.contains(.jit) ? ["Choose how Playbox enables JIT."] : [])
+                + (pages.contains(.signIn) ? ["Sign in to Steam in Playbox."] : [])
+                + (pages.contains(.dockClient) ? ["Download Valve's Steam client components for Playbox Dock."] : [])
                 + (pages.contains(.wineMono) ? ["Download Wine Mono, for games built on .NET Framework."] : [])
                 + (pages.contains(.vcRedist) ? ["Install Microsoft's Visual C++ runtime, which many games need."] : [])
             ForEach(offered.indices, id: \.self) { index in point(index + 1, offered[index]) }
@@ -350,7 +350,7 @@ struct OnboardingView: View {
     private var localDevVPNPage: some View {
         VStack(alignment: .leading, spacing: 18) {
             header("Install LocalDevVPN", symbol: "network")
-            Text("Madeira enables JIT through LocalDevVPN, a free app that gives Madeira a network path to this \(device). Install it from the App Store, then come back.")
+            Text("Playbox enables JIT through LocalDevVPN, a free app that gives Playbox a network path to this \(device). Install it from the App Store, then come back.")
                 .fixedSize(horizontal: false, vertical: true)
             if localDevVPNInstalled {
                 Label("LocalDevVPN is installed", systemImage: "checkmark.circle.fill")
@@ -384,12 +384,12 @@ struct OnboardingView: View {
     private var jitChoices: some View {
         VStack(alignment: .leading, spacing: 18) {
             header("Set up JIT", symbol: "bolt.fill")
-            Text("JIT lets Madeira run Windows code. Choose how your \(device) gets it.")
+            Text("JIT lets Playbox run Windows code. Choose how your \(device) gets it.")
             VStack(spacing: 12) {
                 jitChoice("In-app", symbol: "iphone.radiowaves.left.and.right",
                           detail: !OnDevicePairing.isSupported ? "Needs iOS 27 or later."
                               : pairedOnDevice ? "Paired on this \(device)."
-                              : "Pair this \(device) with Madeira in Settings. No computer needed.",
+                              : "Pair this \(device) with Playbox in Settings. No computer needed.",
                           done: pairedOnDevice, enabled: OnDevicePairing.isSupported) { choose(.onDevice) }
                 jitChoice("In-app with pairing file", symbol: "doc.badge.plus",
                           detail: fileImported ? "Pairing file imported." : "Use a pairing file made on a computer.",
@@ -410,7 +410,7 @@ struct OnboardingView: View {
                       done: pairing.phase != .idle || pairedOnDevice)
                 point(2, "Open Settings › Privacy & Security › Developer Mode, scroll down and tap **Pair with \(OnDevicePairing.hostName)**.",
                       done: pairing.isShowingPin || pairedOnDevice)
-                point(3, "Enter the code Madeira shows. It's also in the banner at the top of the screen and in a notification.",
+                point(3, "Enter the code Playbox shows. It's also in the banner at the top of the screen and in a notification.",
                       done: pairedOnDevice)
             }
             if pairedOnDevice {
@@ -461,7 +461,7 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 14) {
                 point(1, "Install [StikDebug](https://github.com/StikDebug/StikDebug/releases/latest) and import this \(device)'s pairing file into it.")
                 point(2, "Install and connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044).")
-                point(3, "When you play, Madeira opens StikDebug to enable JIT, then comes back.")
+                point(3, "When you play, Playbox opens StikDebug to enable JIT, then comes back.")
             }
             primary("Use StikDebug", symbol: "arrow.right") {
                 jit.method = .stikDebug
@@ -480,7 +480,7 @@ struct OnboardingView: View {
 
     private var vpnNoteLabel: some View {
         Label {
-            Text("Before you play, connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044). Madeira enables JIT through it.")
+            Text("Before you play, connect [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044). Playbox enables JIT through it.")
         } icon: {
             Image(systemName: "network")
         }
@@ -594,8 +594,8 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 18) {
             header("Sign in to Steam", symbol: "person.crop.circle.badge.checkmark")
             Text(model.steps.contains(.dockClient)
-                 ? "When you start a game with Madeira Dock, Madeira hands this sign-in to Valve's own Steam client, which signs in and checks your license."
-                 : "Madeira keeps a Steam sign-in so it can start your Steam games with your own account.")
+                 ? "When you start a game with Playbox Dock, Playbox hands this sign-in to Valve's own Steam client, which signs in and checks your license."
+                 : "Playbox keeps a Steam sign-in so it can start your Steam games with your own account.")
             VStack(alignment: .leading, spacing: 10) {
                 Label("Your password goes only to Steam and is never saved.", systemImage: "lock.fill")
                 Label("The sign-in is kept in this device's Keychain until you sign out.", systemImage: "iphone")
@@ -616,8 +616,8 @@ struct OnboardingView: View {
 
     private var dockClientPage: some View {
         VStack(alignment: .leading, spacing: 18) {
-            header("Prepare Madeira Dock", symbol: "shippingbox")
-            Text("Madeira Dock starts your installed Steam games through Valve's own Steam client, without the Steam desktop window. It needs the client's components, which Madeira downloads from Valve.")
+            header("Prepare Playbox Dock", symbol: "shippingbox")
+            Text("Playbox Dock starts your installed Steam games through Valve's own Steam client, without the Steam desktop window. It needs the client's components, which Playbox downloads from Valve.")
             if dock.clientInstalled {
                 Label("Valve's client components are installed.", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
@@ -647,13 +647,13 @@ struct OnboardingView: View {
     private var wineMonoPage: some View {
         VStack(alignment: .leading, spacing: 18) {
             header("Add .NET Framework support", symbol: "shippingbox.and.arrow.backward")
-            Text("Some Windows games are built on Microsoft's .NET Framework. Madeira runs them on Wine Mono, the Wine project's open-source .NET runtime.")
+            Text("Some Windows games are built on Microsoft's .NET Framework. Playbox runs them on Wine Mono, the Wine project's open-source .NET runtime.")
             if mono.installed {
                 Label("Wine Mono is installed.", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
                 primary("Continue", symbol: "arrow.right") { model.next() }
             } else {
-                Text("Madeira downloads it from WineHQ: about 42 MB, about 130 MB once installed. Most games do not need it; you can also add it later in Settings.")
+                Text("Playbox downloads it from WineHQ: about 42 MB, about 130 MB once installed. Most games do not need it; you can also add it later in Settings.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 switch mono.phase {
                 case .downloading(let f), .installing(let f):
@@ -682,7 +682,7 @@ struct OnboardingView: View {
     private var vcRedistPage: some View {
         VStack(alignment: .leading, spacing: 18) {
             header("Install the Visual C++ runtime", symbol: "puzzlepiece.extension.fill")
-            Text("Many Windows games are built with Microsoft Visual C++ and need its 2015-2022 runtime. Madeira downloads Microsoft's own installers and takes the runtime out of them, for 64-bit and 32-bit games alike. Games find it at their next start.")
+            Text("Many Windows games are built with Microsoft Visual C++ and need its 2015-2022 runtime. Playbox downloads Microsoft's own installers and takes the runtime out of them, for 64-bit and 32-bit games alike. Games find it at their next start.")
             if redist.complete {
                 Label("The Visual C++ 2015-2022 runtime is installed.", systemImage: "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(.green)
@@ -717,7 +717,7 @@ struct OnboardingView: View {
                 Text("You can change the JIT method or import a pairing file from Settings › JIT.")
             }
             if model.steps.contains(.dockClient) {
-                Text("Settings › Steam › Madeira Dock lists the Steam games installed in Madeira's drive_c and starts them.")
+                Text("Settings › Steam › Playbox Dock lists the Steam games installed in Playbox's drive_c and starts them.")
             }
             if model.steps.contains(.wineMono) {
                 Text("Settings › .NET Framework downloads or removes Wine Mono.")
@@ -791,7 +791,7 @@ struct SteamSettingsSection: View {
                 }
             }
             if MadeiraDock.enabled {
-                Button { open(.dock) } label: { Label("Madeira Dock", systemImage: "shippingbox") }
+                Button { open(.dock) } label: { Label("Playbox Dock", systemImage: "shippingbox") }
                 if let status = dock.status {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }
@@ -802,7 +802,7 @@ struct SteamSettingsSection: View {
         } header: {
             Text("Steam")
         } footer: {
-            Text("Game language: the language Steam downloads install, and the one Steam tells the game to use. A game without it gets English. Installed games keep their language until you choose Download in their page.\n\nDownloads from PCs on this network: a game's download comes first from a PC on the same network whose Steam has it installed and up to date, through Steam's local network game transfers (Steam on the PC: same account, Settings › Downloads › Game file transfer over local network on, no download or game running). Anything the PC does not have comes from Steam's servers. Madeira finds the PC through Steam and shows up in the account's devices as \"Madeira\". PC address: only when the PC is not found; its IP address on this network.\n\nMadeira keeps a Steam sign-in token in this device's Keychain, for this device only. Signing out removes it.")
+            Text("Game language: the language Steam downloads install, and the one Steam tells the game to use. A game without it gets English. Installed games keep their language until you choose Download in their page.\n\nDownloads from PCs on this network: a game's download comes first from a PC on the same network whose Steam has it installed and up to date, through Steam's local network game transfers (Steam on the PC: same account, Settings › Downloads › Game file transfer over local network on, no download or game running). Anything the PC does not have comes from Steam's servers. Playbox finds the PC through Steam and shows up in the account's devices as \"Playbox\". PC address: only when the PC is not found; its IP address on this network.\n\nPlaybox keeps a Steam sign-in token in this device's Keychain, for this device only. Signing out removes it.")
         }
         .confirmationDialog("Sign out of Steam?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { signIn.signOut() }
@@ -822,9 +822,9 @@ extension LibraryEntry {
     /// entry. It is a desktop session: explorer's virtual desktop runs the
     /// host. It is never saved to the library.
     static func dockSession(title: String, width: Int, height: Int) -> LibraryEntry {
-        var entry = LibraryEntry(title: title.isEmpty ? "Madeira Dock" : title, relativePath: "windows/system32/explorer.exe", bits: 64)
+        var entry = LibraryEntry(title: title.isEmpty ? "Playbox Dock" : title, relativePath: "windows/system32/explorer.exe", bits: 64)
         entry.id = dockSessionID; entry.desktop = true; entry.resolution = "\(width)x\(height)"
-        entry.graphicsAPI = "Madeira Dock"
+        entry.graphicsAPI = "Playbox Dock"
         return entry
     }
 }

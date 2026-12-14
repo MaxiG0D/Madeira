@@ -111,7 +111,7 @@ import UserNotifications
         requestNotificationPermission()
         if #available(iOS 26.0, *), Self.continuedEnabled { submitContinued() }
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
-            task.updateTitle("Downloading \(name)", subtitle: "\(source) download in Madeira")
+            task.updateTitle("Downloading \(name)", subtitle: "\(source) download in Playbox")
         }
         if isBackground { beginGrace() }
     }
@@ -167,7 +167,7 @@ import UserNotifications
             registered = identifier
         }
         let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Downloading \(currentName)",
-                                                       subtitle: "\(source) download in Madeira")
+                                                       subtitle: "\(source) download in Playbox")
         request.strategy = .fail
         do {
             try BGTaskScheduler.shared.submit(request)
@@ -187,7 +187,7 @@ import UserNotifications
             DispatchQueue.main.async {
                 self?.log("continued-processing expired; pausing downloads")
                 self?.pauseDownloads?()
-                self?.notify("Download paused", body: "Open Madeira to continue downloading.")
+                self?.notify("Download paused", body: "Open Playbox to continue downloading.")
                 self?.finishContinued(success: false)
             }
         }
@@ -214,7 +214,7 @@ import UserNotifications
                 if self.continued == nil {
                     self.log("background time over; pausing downloads")
                     self.pauseDownloads?()
-                    self.notify("Download paused", body: "Open Madeira to continue downloading.")
+                    self.notify("Download paused", body: "Open Playbox to continue downloading.")
                 }
                 self.endGrace()
             }

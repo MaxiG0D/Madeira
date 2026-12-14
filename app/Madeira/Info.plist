@@ -16,12 +16,12 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Madeira</string>
+	<string>Playbox</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Madeira game setup</string>
+			<string>Playbox game setup</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -80,7 +80,7 @@
 		<string>_remotepairing-pairable-host._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Madeira uses the local network to pair with this device for JIT, without a computer, and to download Steam games from a PC on this network.</string>
+	<string>Playbox uses the local network to pair with this device for JIT, without a computer, and to download Steam games from a PC on this network.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
@@ -89,7 +89,7 @@
 				<string>public.json</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Madeira game setup</string>
+			<string>Playbox game setup</string>
 			<key>UTTypeIdentifier</key>
 			<string>app.madeira.setup</string>
 			<key>UTTypeTagSpecification</key>

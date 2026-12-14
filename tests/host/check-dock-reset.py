@@ -103,7 +103,7 @@ check(re.search(r'if DockInstallers\.installsOnly \{\s*// No host runs in this s
 check('LibraryModel.shared.restartNotice = DockInstallers.restartNotice(DockInstallers.poll(drive: MadeiraDock.drive))' in view and
       'LibraryModel.shared.restartNotice = DockInstallers.restartNotice(ended)' in view,
       'the end of an installs-only session asks for a restart')
-check('if allSucceeded { return "One-time installs completed successfully. Close Madeira and open it again to play the game." }' in installers and
+check('if allSucceeded { return "One-time installs completed successfully. Close Playbox and open it again to play the game." }' in installers and
       'allSucceeded = total > 0 && succeeded == total' in installers and 'allSucceeded = false' in installers,
       'the alert in the owner\'s words when every install succeeded; otherwise the count and the failed ones')
 check(re.search(r'if DockInstallers\.installsOnly, running, !offered, let finished = DockInstallers\.finishedAt,\s*'

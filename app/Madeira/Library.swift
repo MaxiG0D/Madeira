@@ -1083,7 +1083,7 @@ final class LibraryModel: ObservableObject {
         LogStore.shared.log("[dock-steam-run] the game asked Steam to start app \(id)\(name == nil ? ", which is not installed" : "")")
         guard let name else { return nil }
         NextSteamApp.set(id)
-        return "The game asked to start \(name). Madeira runs one game per app session: close Madeira and open it again, and \(name) starts by itself."
+        return "The game asked to start \(name). Playbox runs one game per app session: close Playbox and open it again, and \(name) starts by itself."
     }
     private var readOnly = false
     private var metadataInFlight = Set<UUID>()
@@ -1659,7 +1659,7 @@ final class LibraryModel: ObservableObject {
     /// are still there and init_registry aborts on "\Registry". Madeira asks for
     /// a restart instead. MADEIRA_ONE_SESSION_PER_RUN=0 lets the launch go ahead.
     static var sessionsThisRun = 0
-    static let restartMessage = L("Restart Madeira to start another game: swipe Madeira away in the app switcher, then open it again.")
+    static let restartMessage = L("Restart Playbox to start another game: swipe Playbox away in the app switcher, then open it again.")
     @Published var restartNotice: String? { didSet { if restartNotice != nil { preparing = nil } } }
     /// CS_DEBUGGED is set but no debugger is attached (JIT was enabled outside
     /// Madeira): the text of the alert that offers Madeira's own Enable JIT.
@@ -1782,7 +1782,7 @@ final class LibraryModel: ObservableObject {
         if !smallPoolNoted, !launching, current != nil, JITPoolMeter.current.shrunk {
             smallPoolNoted = true
             let words = "JIT memory is small this time (\(JITPoolMeter.current.sizeMB.map { "\($0) MB" } ?? "smaller than usual")). " +
-                "Big games may stop loading; closing and reopening Madeira can give more."
+                "Big games may stop loading; closing and reopening Playbox can give more."
             sessionMessage = words
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
                 if self?.sessionMessage == words { self?.sessionMessage = "" }
@@ -1795,7 +1795,7 @@ final class LibraryModel: ObservableObject {
         if current != nil, !forceCloseOffered, let asked = quitRequestedAt,
            Date().timeIntervalSince(asked) > Self.forceCloseAfter {
             forceCloseOffered = true
-            sessionMessage = L("The game did not close. Open the menu to force-close Madeira.")
+            sessionMessage = L("The game did not close. Open the menu to force-close Playbox.")
             fputs("[frontend] still running \(Int(Self.forceCloseAfter)) s after the close request; force close offered\n", stderr)
         }
         if current != nil, dockGameEndedAt == nil, !launching, DockStartScreen.shared.active,
@@ -2143,7 +2143,7 @@ final class LibraryJITState: ObservableObject {
 /// simulators: the M starts on the field's edge to the pixel on both.
 final class LibraryHeaderAlignment: ObservableObject {
     static let shared = LibraryHeaderAlignment()
-    static let title = "Madeira"
+    static let title = "Playbox"
     @Published private(set) var shift: CGFloat = 0
     weak var field: UIView?
     weak var anchor: UIView?
@@ -2915,7 +2915,7 @@ struct LibraryStatus: View {
                 }
             }
             if !memory {
-                Text("Memory+ requires the Increased Memory Limit entitlement in this signed copy of Madeira. Enabling JIT does not grant it. Check that your signing tool enables this capability for Madeira, then sign and install the updated app without deleting your existing installation.")
+                Text("Memory+ requires the Increased Memory Limit entitlement in this signed copy of Playbox. Enabling JIT does not grant it. Check that your signing tool enables this capability for Playbox, then sign and install the updated app without deleting your existing installation.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -3258,7 +3258,7 @@ struct LibraryGroupedGames<LocalCell: View>: View {
         VStack(alignment: .leading, spacing: 24) {
             if groups.isEmpty {
                 if search.isEmpty {
-                    ContentUnavailableView("Make yourself at home", systemImage: "gamecontroller", description: Text("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe."))
+                    ContentUnavailableView("Make yourself at home", systemImage: "gamecontroller", description: Text("Copy a game's folder into Playbox › wine › drive_c with the Files app, then tap + and choose its .exe."))
                 } else {
                     Text("No games match your search.").foregroundStyle(.secondary)
                 }
@@ -3606,7 +3606,7 @@ struct LibraryView: View {
                         developerUI = on; FrontendChoice.choose(new: !on); restartNotice = true
                     }))
                 } header: { Text("Interface") } footer: {
-                    Text("The developer interface is Madeira's original diagnostic screen. The change applies after Madeira restarts.")
+                    Text("The developer interface is Playbox's original diagnostic screen. The change applies after Playbox restarts.")
                 }
             }
             // Search: the matching options of All settings, editable here.
@@ -3618,10 +3618,10 @@ struct LibraryView: View {
                 SettingsCreditsSection()
             }
         }
-        .alert("Restart Madeira", isPresented: $restartNotice) {
+        .alert("Restart Playbox", isPresented: $restartNotice) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Close Madeira from the app switcher and open it again to switch interfaces.")
+            Text("Close Playbox from the app switcher and open it again to switch interfaces.")
         }
         // The Settings sheets hang off the Form, never off one of its rows: a Form
         // may rebuild its rows while a sheet slides up over it, and a sheet whose
@@ -3677,7 +3677,7 @@ struct LibraryView: View {
                                 EmptyView()
                             } else if entries.isEmpty {
                                 Text(search.isEmpty
-                                     ? L("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe.")
+                                     ? L("Copy a game's folder into Playbox › wine › drive_c with the Files app, then tap + and choose its .exe.")
                                      : L("No other games match your search."))
                                     .foregroundStyle(.secondary)
                             } else {
@@ -3692,7 +3692,7 @@ struct LibraryView: View {
                 } else if !tab.shows(.other) {
                     EmptyView()
                 } else if model.entries.filter({ $0.desktop != true && $0.listedInLibrary && $0.steamAppID == nil && $0.epicAppName == nil && $0.gogProductID == nil && $0.itchGameID == nil && $0.eaOfferID == nil }).isEmpty {
-                    ContentUnavailableView("Make yourself at home", systemImage: "gamecontroller", description: Text("Copy a game's folder into Madeira › wine › drive_c with the Files app, then tap + and choose its .exe."))
+                    ContentUnavailableView("Make yourself at home", systemImage: "gamecontroller", description: Text("Copy a game's folder into Playbox › wine › drive_c with the Files app, then tap + and choose its .exe."))
                 } else {
                     cells(entries, width: viewport.size.width)
                 }
@@ -3931,7 +3931,7 @@ struct ExecutableBrowser: View {
                     }
                 }
             }
-            if files.isEmpty && error == nil { Text("No executables here. Copy files into Madeira/wine/drive_c using Files.").foregroundStyle(.secondary) }
+            if files.isEmpty && error == nil { Text("No executables here. Copy files into Playbox/wine/drive_c using Files.").foregroundStyle(.secondary) }
         }.navigationTitle(folder.lastPathComponent)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .task {
@@ -4181,7 +4181,7 @@ struct LibraryDetail: View {
         case .display: return entry.metalFXUpscale.map { "\(entry.resolution) · MetalFX \($0 == 2 ? "2" : "1.5")×" } ?? entry.resolution
         case .controls: return entry.controllerMode == "keys" ? "Keyboard and mouse" : entry.controllerMode == "dinput" ? "XInput and DirectInput" : nil
         case .launch: return entry.usesLaunchOptions ? (entry.runsInDesktop ? L("Wine desktop") : L("Directly")) : nil
-        case .steam: return entry.startsSteamGameDirectly ? "The game" : "Madeira Dock"
+        case .steam: return entry.startsSteamGameDirectly ? "The game" : "Playbox Dock"
         case .advanced: return Self.configSummary(bcd.configText)   // madeira-bcd: the game's own config file
         case .iniFiles:
             let count = GameIniFiles.files(entry.windowsPath).count
@@ -4937,7 +4937,7 @@ struct DockOfflineMark: View {
     static func explanation(_ mark: DockOffline.Mark) -> String {
         switch mark {
         case .ready(let saved):
-            return "Steam signed in online on this device on \(saved.formatted(date: .abbreviated, time: .omitted)) and can now sign this account in without a connection. With no internet, Madeira asks Steam to start the game offline; Steam checks its saved sign-in and its saved list of your licenses each time. Its offline sign-in expires after a while, so start a game online now and then. A game that needs its own servers still needs them."
+            return "Steam signed in online on this device on \(saved.formatted(date: .abbreviated, time: .omitted)) and can now sign this account in without a connection. With no internet, Playbox asks Steam to start the game offline; Steam checks its saved sign-in and its saved list of your licenses each time. Its offline sign-in expires after a while, so start a game online now and then. A game that needs its own servers still needs them."
         case .needsFirstStart:
             return "Steam can sign this account in offline, but it prepares this game's program for your account the first time it starts, and that needs a connection. Start this game once while you are online."
         case .needsOnline:
@@ -5247,12 +5247,12 @@ struct RuntimeMemorySyncSettings: View {
         } header: { Text("Memory & sync") } footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("JIT pool is the memory reserved at launch for translated x86 code (256 to 1152 MB; below 512 MB, large games can run out of room for it).")
-                Text("Video memory is how much graphics memory games are told they have. Automatic sizes it from the memory free at launch. Too high can get Madeira closed for using too much memory; too low makes games keep reloading textures.")
+                Text("Video memory is how much graphics memory games are told they have. Automatic sizes it from the memory free at launch. Too high can get Playbox closed for using too much memory; too low makes games keep reloading textures.")
                 Text("Swap tier moves game data to a file on this device's storage when memory runs short, up to the chosen size, at some speed cost. Coverage decides which allocations it moves: large ones only (8 MB and up, the default), every allocation of 1 MB and up, or those plus allocations that overflow the game's address range. Broad backs every new reservation of 4 MB and up (madeira.cfg swap-min-mb moves the floor) as it is made, so the small commits games make inside it are covered too, and the swap tier size limits the storage it uses. Wider coverage saves more memory but can slow a game down.")
-                Text("Donor pool gives the swap tier RAM that does not count against Madeira's memory limit: memory donated by Madeira's helper extension, which creates it, hands it over and exits, used before the swap file while the phone has memory to spare. It stops taking more when iOS reports memory pressure. Experimental; needs the swap tier on.")
+                Text("Donor pool gives the swap tier RAM that does not count against Playbox's memory limit: memory donated by Playbox's helper extension, which creates it, hands it over and exits, used before the swap file while the phone has memory to spare. It stops taking more when iOS reports memory pressure. Experimental; needs the swap tier on.")
                 Text("Sync engine: Fastsync (the default) handles events and semaphores in-process; its per-game options are in each game's details. Madsync is the older in-process engine. Wine standard sync uses neither. Only one engine runs at a time.")
                 Text("Eco mode starts every game with its threads at a low priority, which saves power but makes games run slower. Off by default. It is meant for loading screens: Eco mode in the in-game menu turns it on and off while a game runs.")
-                if changed { Text("Restart Madeira (close it from the app switcher) for these changes to apply.").foregroundStyle(.orange) }
+                if changed { Text("Restart Playbox (close it from the app switcher) for these changes to apply.").foregroundStyle(.orange) }
             }
         }
         .onChange(of: refresh) { _, _ in
@@ -5282,7 +5282,7 @@ struct LibraryPointerSettings: View {
         // A Bluetooth or USB mouse does nothing on iPhone until AssistiveTouch
         // is on (iOS routes pointer devices only through it); nothing says so.
         if UIDevice.current.userInterfaceIdiom == .phone {
-            Text("Using a mouse? Turn on AssistiveTouch (Settings > Accessibility > Touch), then reopen Madeira.")
+            Text("Using a mouse? Turn on AssistiveTouch (Settings > Accessibility > Touch), then reopen Playbox.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         LabeledContent("Touch sensitivity") {
@@ -5381,20 +5381,20 @@ struct GraphicsSettings: View {
         case "": return L("DXMT draws Direct3D 9 on Metal; 32-bit games run its frontend through the x86 translator.")
         case "native": return L("32-bit games run DXMT's Direct3D 9 frontend as native ARM64 code; 64-bit games are unchanged.")
         case "wined3d": return L("Experimental: 32- and 64-bit games use Wine's own Direct3D 9 on OpenGL, which needs the Zink OpenGL backend.")
-        default: return L("A value Madeira does not know; Direct3D 9 games use DXMT.")
+        default: return L("A value Playbox does not know; Direct3D 9 games use DXMT.")
         }
     }
     private var d3d11Note: String {
         switch d3d11 {
         case "": return L("DXMT draws Direct3D 10 and 11 on Metal.")
         case "dxvk": return L("Experimental, 64-bit games only: Direct3D 10/11 and DXGI run through DXVK on Vulkan (MoltenVK unless a Vulkan driver is chosen below). Direct3D 12 then uses vkd3d-proton.")
-        default: return L("A value Madeira does not know; Direct3D 10/11 games use DXMT.")
+        default: return L("A value Playbox does not know; Direct3D 10/11 games use DXMT.")
         }
     }
     private var d3d12Note: String {
         switch d3d12 {
         case "" where d3d11 == "dxvk": return L("With DXVK chosen above, Direct3D 12 games use vkd3d-proton on Vulkan: DXVK's DXGI shows only Vulkan devices.")
-        case "": return L("Direct3D 12 games run on madeira-d3d12, Madeira's own Direct3D 12 on Metal.")
+        case "": return L("Direct3D 12 games run on madeira-d3d12, Playbox's own Direct3D 12 on Metal.")
         case "vkd3d": return L("Experimental, 64-bit games only: Direct3D 12 runs through vkd3d-proton on Vulkan (MoltenVK unless a Vulkan driver is chosen below).")
         default: return L("A developer value; Direct3D 12 games run on madeira-d3d12.")
         }
@@ -5734,7 +5734,7 @@ struct LibraryHUD: View {
                     ProgressView().tint(.white).modifier(LaunchEntrance(visible: launchVisible, step: 2, still: curtained))
                 }
                 if let failure = dockStart.failure {
-                    Text("Madeira Dock stopped").font(.headline)
+                    Text("Playbox Dock stopped").font(.headline)
                     Text(failure).font(.caption).multilineTextAlignment(.center).frame(maxWidth: 360)
                 } else if dockStart.active {
                     // What the Dock start is waiting for, from the host's report, and what it
@@ -5853,7 +5853,7 @@ struct LibraryHUD: View {
     @ViewBuilder private var launchWideStatus: some View {
         if let failure = dockStart.failure {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Madeira Dock stopped").font(.headline)
+                Text("Playbox Dock stopped").font(.headline)
                 Text(failure).font(.subheadline).foregroundStyle(.white.opacity(0.75)).frame(maxWidth: 440, alignment: .leading)
             }
         } else {
@@ -6074,18 +6074,18 @@ struct LibraryHUD: View {
                         LogStore.shared.log("[frontend] closing Madeira after the Dock game ended")
                         exit(0)
                     } label: {
-                        Label("Close Madeira", systemImage: "checkmark.circle")
+                        Label("Close Playbox", systemImage: "checkmark.circle")
                     }
-                    Text("The game and Steam have closed, and Steam has saved. Madeira runs one game each time it is opened: open it again to play.")
+                    Text("The game and Steam have closed, and Steam has saved. Playbox runs one game each time it is opened: open it again to play.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if model.forceCloseOffered {
                     Button(role: .destructive) {
                         LogStore.shared.log("[frontend] force close: the program ignored the close request; closing Madeira", level: .error)
                         exit(0)
                     } label: {
-                        Label("Force close Madeira", systemImage: "xmark.octagon").foregroundStyle(.red)
+                        Label("Force close Playbox", systemImage: "xmark.octagon").foregroundStyle(.red)
                     }.tint(.red)
-                    Text("The game did not respond to Quit game. This closes Madeira at once: unsaved progress, and settings the game changed in this session, are lost.")
+                    Text("The game did not respond to Quit game. This closes Playbox at once: unsaved progress, and settings the game changed in this session, are lost.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(22)

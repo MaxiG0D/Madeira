@@ -210,7 +210,7 @@ enum LosslessControl {
             if !signedIn { return "Sign in to Steam first." }
             guard installed else {
                 if owned == false { return "This Steam account does not own Lossless Scaling." }
-                return "Not set up. Madeira checks your Steam purchase and downloads Lossless Scaling with your account."
+                return "Not set up. Playbox checks your Steam purchase and downloads Lossless Scaling with your account."
             }
             switch status {
             case .valid(let days)?: return "Ready. Steam purchase checked again within \(days) day\(days == 1 ? "" : "s")."

@@ -49,25 +49,25 @@ OVERLAY = {
     "background-run": {"category": "App & front end", "title": "Keep a game running in the background (minutes)",
                 "kind": "int", "default": "10", "sources": ["app/Madeira/BackgroundRun.swift"],
                 "note": "Minutes a running game keeps going after you switch apps or lock the screen, so a long load "
-                        "finishes while you are away. Loading and other CPU work go on; drawing waits until Madeira is "
+                        "finishes while you are away. Loading and other CPU work go on; drawing waits until Playbox is "
                         "back (background-pause). The game's sound is muted meanwhile. 0: iOS pauses the game within "
                         "seconds, as before. A game's own config can set it. [bg-run] lines in the log."},
     "background-gpu-gate": {"category": "App & front end", "title": "Hold GPU work in the background",
                 "kind": "bool", "default": "1", "sources": ["app/Madeira/BackgroundRun.swift"],
-                "note": "On by default. While Madeira is not the active app, any thread other than the app's main "
-                        "thread that commits a Metal command buffer waits until Madeira is back, so a game that keeps "
+                "note": "On by default. While Playbox is not the active app, any thread other than the app's main "
+                        "thread that commits a Metal command buffer waits until Playbox is back, so a game that keeps "
                         "loading in the background (Zink OpenGL, Direct3D, Vulkan) never sends GPU work iOS refuses "
                         "and never loses its device. [metal-bg] lines in the log. 0: not installed. Read at app start."},
     "background-cpu": {"category": "App & front end", "title": "CPU cap in the background (% of one core)",
                 "kind": "int", "default": "50", "sources": ["app/Madeira/BackgroundRun.swift"],
-                "note": "While Madeira keeps a game or a download running in the background, its CPU use is held under "
+                "note": "While Playbox keeps a game or a download running in the background, its CPU use is held under "
                         "this percent of one core on average (threads are paused for 100 ms at a time when it is over), "
                         "because iOS ends a background app that averages more than about 80% for a minute. Higher loads "
                         "faster but risks that. 0: no cap. A game's own config can set it. [bg-cpu] lines in the log."},
     "background-download": {"category": "App & front end", "title": "Keep downloads running in the background (minutes)",
                 "kind": "int", "default": "60", "sources": ["app/Madeira/BackgroundRun.swift"],
                 "note": "Minutes a Steam, Epic, GOG, EA or itch.io download keeps going after you switch apps or lock "
-                        "the screen. Then it pauses cleanly and continues when Madeira is active again. 0: only iOS's "
+                        "the screen. Then it pauses cleanly and continues when Playbox is active again. 0: only iOS's "
                         "short grace period, as before."},
     "background-sound": {"category": "App & front end", "title": "Game sound in the background",
                 "kind": "bool", "default": "0", "sources": ["app/Madeira/BackgroundRun.swift"],
@@ -75,21 +75,21 @@ OVERLAY = {
                         "apps' audio plays normally. 1: you keep hearing the game. A game's own config can set it."},
     "env.MADEIRA_BUILTIN_VPN": {"category": "App & front end", "title": "Built-in loopback VPN for JIT",
                 "kind": "bool", "default": "1", "sources": ["app/Madeira/JITBuiltInVPN.swift"],
-                "note": "On by default when Madeira is signed with Network Extension (packet-tunnel-provider) and "
+                "note": "On by default when Playbox is signed with Network Extension (packet-tunnel-provider) and "
                         "MadeiraVPNTunnel.appex: starts an in-app 10.7.0.1/32 loopback tunnel while attaching JIT and "
                         "stops it after detach, with no LocalDevVPN or Shortcuts switch. 0 falls back to LocalDevVPN."},
     "env.MADEIRA_AUTO_JIT": {"category": "App & front end", "title": "Enable JIT automatically on launch",
                 "kind": "bool", "default": "1", "sources": ["app/Madeira/JITBuiltInVPN.swift"],
-                "note": "On by default when Madeira's built-in JIT VPN is active and this device is paired: attaches "
+                "note": "On by default when Playbox's built-in JIT VPN is active and this device is paired: attaches "
                         "JIT quietly on launch so Play starts at once. 0 waits until Enable JIT or Play is tapped."},
     "env.MADEIRA_PASTE_INTERVAL_MS": {"category": "Windows, display & input", "title": "Clipboard typing interval (ms)",
                 "kind": "int", "default": "10",
                 "note": "Default 10 ms between pasted characters. Range 1-100 ms; use a longer interval for games "
                         "that miss fast text input. Enforced at delivery as well as queueing. Restart the session after changing it."},
     "env.MADEIRA_DOCK_STEAM_RUN": {"category": "Steam & Dock", "kind": "bool", "default": "1",
-                "note": "On by default: when a game in a Madeira Dock session asks Steam to start another game "
+                "note": "On by default: when a game in a Playbox Dock session asks Steam to start another game "
                         "(steam.exe with steam://run/<App ID>, as Black Ops II's campaign does for Zombies), "
-                        "steam.exe is not started and Madeira starts that game when it is next opened. 0 lets "
+                        "steam.exe is not started and Playbox starts that game when it is next opened. 0 lets "
                         "steam.exe start as before (the full Steam client, which updates itself and stops at a "
                         "black window in a Dock session).",
                 "sources": ["build/ntdll-unix/process_ios.c"]},
@@ -98,7 +98,7 @@ OVERLAY = {
                 "kind": "choice", "default": "",
                 "choices": [("", "60 ms (default)"), ("100", "100 ms"), ("150", "150 ms"), ("200", "200 ms"),
                             ("300", "300 ms")],
-                "note": "How much sound Madeira keeps queued ahead of the speaker (10-500 ms, default 60). If a "
+                "note": "How much sound Playbox keeps queued ahead of the speaker (10-500 ms, default 60). If a "
                         "game's sound crackles or sounds scratchy, a larger buffer usually clears it, at the cost "
                         "of sound lagging slightly behind the picture: Black Ops II's Zombies crackled at 60 ms "
                         "and was clean at 150. A game's own config can set it for that game alone. Applies at "
@@ -107,7 +107,7 @@ OVERLAY = {
                 "kind": "bool", "default": "1",
                 "note": "On by default: a game that plays 5.1 or 7.1 sound has every channel folded into the "
                         "two speakers, so voices (in the centre channel), bass and the rear channels are heard. "
-                        "Off keeps only the front left and right channels, as Madeira did before, which loses "
+                        "Off keeps only the front left and right channels, as Playbox did before, which loses "
                         "most dialogue in a surround game. Applies at the next game start."},
     "env.MADEIRA_PIN_GRAPHICS_DLLS": {"category": "Memory & JIT pool", "title": "Keep graphics DLLs loaded",
                 "kind": "bool", "default": "0",
@@ -143,7 +143,7 @@ OVERLAY = {
                 "note": "On by default. When a program of the session exits (a launcher restarting itself, "
                         "RockstarService.exe, a setup step), the emulator's code buffers it held go back to the JIT "
                         "pool: reusable 3 seconds later, once no thread runs in them. Before, they stayed in use "
-                        "until Madeira closed, and a game started after many such exits got 16 MB code buffers and "
+                        "until Playbox closed, and a game started after many such exits got 16 MB code buffers and "
                         "ran slowly. 0 keeps them in use, as before."},
     "env.MADEIRA_X64_IMAGE_NOCOPY": {"category": "Memory & JIT pool", "title": "Pure-x64 images without a JIT-pool copy",
                 "kind": "bool", "default": "0",
@@ -410,7 +410,7 @@ OVERLAY = {
                         "3+-target draws, indices, dispatches, depth-pyramid readback copies, new offset typed views, and "
                         "Queue::Wait calls (how many passed before the awaited batch was committed); and every value of the "
                         "22x10, 11x5 and 5x2 mips of the pyramid a game culls with, as the GPU wrote them. The GPU also "
-                        "copies each of those mips into Madeira's own memory, and a mip whose readback memory holds "
+                        "copies each of those mips into Playbox's own memory, and a mip whose readback memory holds "
                         "something else is flagged (an earlier frame's values: STALE). Read once per game start."},
     "readback-far": {"category": "Direct3D 12", "title": "Experiment: empty culling readback",
                 "kind": "bool", "default": "0",
@@ -511,9 +511,9 @@ OVERLAY = {
     "env.MADEIRA_IMAGE_PATCH_TRACE": {"category": "Debugging / logs", "title": "DLL code patch trace", "kind": "bool", "default": "0",
                 "note": "1 logs up to 64 successful 1–16 byte executable-image protection requests and their PE/pool bytes. Read-only, owner-aware diagnostics; does not alter hooks or code."},
     "env.MADEIRA_MOUSE_ROUTING": {"title": "Mouse routing and pointer-lock fixes",
-        "note": "Default on. 0 restores the previous desktop cursor routing, mouse button callbacks, surface-touch handling and key-window-only pointer lock. Keyboard input and manual Ctrl+Alt+P remain available. Fully restart Madeira after changing this switch."},
+        "note": "Default on. 0 restores the previous desktop cursor routing, mouse button callbacks, surface-touch handling and key-window-only pointer lock. Keyboard input and manual Ctrl+Alt+P remain available. Fully restart Playbox after changing this switch."},
     "donor-pool-mb": {"category": "Memory & JIT pool", "title": "Donor pool size", "kind": "choice",
-                "note": "ml1150: RAM for the swap tier that is not counted against Madeira's limit, donated by the MadeiraMemoryHost extension (512 MB regions, created untouched, handed over, then the extension exits). With swap-mb it is the swap tier's first stage, taken before the swap file; without swap-mb it is the only stage (ml2200 donor-only, madeira.cfg donor-only = 0 turns that off) and what it cannot cover stays normal app memory. Taken while free RAM stays above MADEIRA_DONOR_POOL_MARGIN_MB and iOS reports no memory pressure. Off by default; read at launch.",
+                "note": "ml1150: RAM for the swap tier that is not counted against Playbox's limit, donated by the MadeiraMemoryHost extension (512 MB regions, created untouched, handed over, then the extension exits). With swap-mb it is the swap tier's first stage, taken before the swap file; without swap-mb it is the only stage (ml2200 donor-only, madeira.cfg donor-only = 0 turns that off) and what it cannot cover stays normal app memory. Taken while free RAM stays above MADEIRA_DONOR_POOL_MARGIN_MB and iOS reports no memory pressure. Off by default; read at launch.",
                 "choices": [("", "Off"), ("2048", "2 GB"), ("4096", "4 GB"), ("6144", "6 GB")]},
     "donor-only": {"category": "Memory & JIT pool", "title": "Donor pool without a swap file", "kind": "bool", "default": "1",
                 "note": "ml2200: on (the default), donor-pool-mb set and swap-mb unset start the swap tier with the donor pool as its only "
@@ -525,12 +525,12 @@ OVERLAY = {
                 "note": "ml2230: on (default): steamwebhelper.exe gets --enable-logging=file --v=1 --log-severity=verbose, CEF's verbose file log. 0 (the Steam Big Picture list): Steam's own log level, which saves the UI threads the writes."},
     "env.MADEIRA_BIG_PICTURE_GPU": {"category": "Steam & Dock", "title": "Big Picture: draw the UI with the GPU", "kind": "bool", "default": "0",
                 "note": "ml2230: 1 starts steam.exe without -cef-disable-gpu, so the web helper may draw with Chromium's ANGLE on the 32-bit D3D11 (DXMT) instead of the CPU. Off by default (software drawing, as before); a test switch."},
-    "env.MADEIRA_BIG_PICTURE_LIBRARIES": {"category": "Steam & Dock", "title": "Big Picture: list Madeira's Steam games", "kind": "bool", "default": "1",
-                "note": "ml2230: on (default): before each Big Picture start, Big Picture's libraryfolders.vdf (config/ and steamapps/) gets Madeira's Steam library (the Dock client's folder) and the libraries on connected drives, beside the client's own entries, so the games Madeira installed show as installed. 0: the files are left alone."},
+    "env.MADEIRA_BIG_PICTURE_LIBRARIES": {"category": "Steam & Dock", "title": "Big Picture: list Playbox's Steam games", "kind": "bool", "default": "1",
+                "note": "ml2230: on (default): before each Big Picture start, Big Picture's libraryfolders.vdf (config/ and steamapps/) gets Playbox's Steam library (the Dock client's folder) and the libraries on connected drives, beside the client's own entries, so the games Playbox installed show as installed. 0: the files are left alone."},
     "env.MADEIRA_SUBFLOOR_HIGH": {"category": "Memory & JIT pool", "title": "Images based just above 4 GB run through a window", "kind": "bool", "default": "1",
                 "note": "ml2240: on (default): a 64-bit exe or DLL without relocations whose base lies between 4 GB and the start of the app's address space (an old x64 linker's default 0x100000000, which iOS never maps) is mapped elsewhere, its header names the real base, and its own preferred-base addresses are served by the fault handler and FEX, as below 4 GB. The range is used only when a fixed allocation at its first and last page is refused as outside the map. Before, such an image failed to start (c0000018; log 115: the DirectX redistributable's x64 installer helper, so a game's first-run install script stopped). 0: the 4 GB limit, as before."},
-    "env.MADEIRA_BIG_PICTURE_DOCK_LIBRARIES": {"category": "Steam & Dock", "title": "Big Picture: every library Madeira lists", "kind": "bool", "default": "1",
-                "note": "ml2240: on (default): Big Picture's libraryfolders.vdf gets every library Madeira's Steam list reads: the Dock client's folder, the other C: libraries its libraryfolders.vdf names and the external drives' libraries. The log names each library with its number of install records. 0: only the Dock client's folder and the external drives (ml2230)."},
+    "env.MADEIRA_BIG_PICTURE_DOCK_LIBRARIES": {"category": "Steam & Dock", "title": "Big Picture: every library Playbox lists", "kind": "bool", "default": "1",
+                "note": "ml2240: on (default): Big Picture's libraryfolders.vdf gets every library Playbox's Steam list reads: the Dock client's folder, the other C: libraries its libraryfolders.vdf names and the external drives' libraries. The log names each library with its number of install records. 0: only the Dock client's folder and the external drives (ml2230)."},
     "env.MADEIRA_SRW_HANG_DIAG_S": {"category": "Exceptions & threads", "title": "Diagnostic: 32-bit SRW-lock hangs", "kind": "int", "default": "30",
                 "note": "ml2250: a 32-bit thread that has waited this many seconds without a timeout for an SRW lock held by shared owners has every 32-bit thread of its process logged once ([srw-hang]: x86 registers, EBP chain, module-resolved stack words), so the holders are named. Logs 116-119: Steam's 32-bit web helper stopped at start that way. 0: off."},
     "env.MADEIRA_SRW_HANG_KILL_S": {"category": "Exceptions & threads", "title": "End a process stuck on an SRW lock", "kind": "int", "default": "",
@@ -540,7 +540,7 @@ OVERLAY = {
     "env.MADEIRA_EPIC_LAUNCHER_PARENT": {"category": "App & front end", "title": "Start Epic games under the Epic client's name", "kind": "bool", "default": "1",
                 "note": "ml2320: on (default): an Epic library game's x64 program starts as the child of C:\\windows\\system32\\EpicGamesLauncher.exe (build/epic-parent: starts its command line, waits, returns its exit code; not the Epic client, no window, no network), as it does under the Epic client on Windows. A publisher's launcher that did not find a process with that name treated the Epic copy as not owned and showed its store page (testers' log, 2026-10-31: a publisher's launcher started by an Epic copy said 'Failed to relaunch from third party platform' and offered the game for sale; Heroic does the same for that launcher). A batch or a 32-bit program starts as before. 0: the program starts directly."},
     "env.MADEIRA_STORE_STEAM_IDENTITY": {"category": "App & front end", "title": "Give games from other stores the fixed Steam identity", "kind": "bool", "default": "0",
-                "note": "ml2310: off (default): a game from another store (an Epic library entry) starts without the fixed Steam identity (SteamAppId, SteamGameId, SteamAppPath) every other launch outside Madeira Dock gets. With it, a game's launcher took its Steam path, its Steam API start failed and it showed only an error (testers' log, 2026-10-31: a publisher's launcher started by an Epic copy, 'Steam failed to initialize'). 1: publishes it as before."},
+                "note": "ml2310: off (default): a game from another store (an Epic library entry) starts without the fixed Steam identity (SteamAppId, SteamGameId, SteamAppPath) every other launch outside Playbox Dock gets. With it, a game's launcher took its Steam path, its Steam API start failed and it showed only an error (testers' log, 2026-10-31: a publisher's launcher started by an Epic copy, 'Steam failed to initialize'). 1: publishes it as before."},
     "env.MADEIRA_NO_STEAM_IDENTITY": {"category": "App & front end", "title": "", "kind": "text", "default": "",
                 "note": "set by the library for one launch of a game from another store; not a setting"},
     "env.MADEIRA_THREAD_REAP_CHECKED": {"category": "Exceptions & threads", "title": "Check the previous exited thread before freeing it", "kind": "bool", "default": "1",
@@ -608,7 +608,7 @@ OVERLAY = {
     "env.MADEIRA_MONO_DEFAULTS": {"category": "Wine libraries", "note": "Wine Mono, 32- and 64-bit: mscoree sets MONO_THREADS_SUSPEND=coop and adds keep-delegates to MONO_DEBUG before Mono loads, and puts the previous values back once Mono has read them (ml1282); values already set win. 0 sets nothing."},
     "cpu-count": {"title": "Reported CPU count (0 = device)"},
     "desktop-size": {"title": "Virtual desktop size (WxH)",
-                     "note": "The developer interface's Wine desktop size (ml1127); its Resolution menu writes it (ml1157). Madeira Dock sessions without a game's Resolution use it too. Unset: this screen's shape at 1280x720's pixel count (ml1172: 1408x648 on a 19.5:9 iPhone, 1152x800 on an 11-inch iPad). Applies at the next app start."},
+                     "note": "The developer interface's Wine desktop size (ml1127); its Resolution menu writes it (ml1157). Playbox Dock sessions without a game's Resolution use it too. Unset: this screen's shape at 1280x720's pixel count (ml1172: 1408x648 on a 19.5:9 iPhone, 1152x800 on an 11-inch iPad). Applies at the next app start."},
     "d3d9": {"title": "Direct3D 9 frontend", "kind": "choice",
              "choices": [("", "Default (emulated)"), ("native", "Native ARM64 frontend"),
                          ("wined3d", "Wine wined3d on OpenGL (Zink)")],
@@ -696,7 +696,7 @@ OVERLAY = {
     "shader-cache-native": {"category": "Direct3D 12", "title": "D3D12 shader cache files read natively",
                 "kind": "bool", "default": "1",
                 "note": "On by default. The Direct3D 12 runtime's shader cache (AppData\\Local\\Madeira\\ShaderCache) "
-                        "is read and written by Madeira itself instead of through Wine's file calls, which asked "
+                        "is read and written by Playbox itself instead of through Wine's file calls, which asked "
                         "Wine's server three times per entry (~3.5 ms each in Horizon Zero Dawn's menu, ~1,000 "
                         "entries a second, with the server on a performance core). The same files either way. "
                         "0: Wine's file calls, as before. Read when the game creates its first pipeline.",
@@ -816,7 +816,7 @@ OVERLAY = {
                 "note": "With pool-split on: fit regions A/B to 16 KB pages instead of 16 MB steps, retaining small "
                         "remainders in free runs without increasing the requested pool budget. With pool-low on, "
                         "also fit region C to pages while preserving pool-low-margin. Costs the additional pages in memory. Off by default; read at "
-                        "launch, the game's own file wins. Restart Madeira and enable JIT again after changing it."},
+                        "launch, the game's own file wins. Restart Playbox and enable JIT again after changing it."},
     "pool-pair": {"category": "Memory & JIT pool", "title": "Split JIT pool: prefer two runs above the window",
                 "kind": "bool", "default": "1",
                 "note": "With pool-split on: the pool takes two runs above the 0x140000000 executable window when "
@@ -842,7 +842,7 @@ OVERLAY = {
                         "region's size in memory. Off by default; read at launch, the game's own file wins."},
     "exe-window-mb": {"category": "Memory & JIT pool", "title": "Executable window size (MB)",
                 "kind": "int", "default": "128",
-                "note": "The address range at 0x140000000 kept for a game exe without relocations, which can only run there. Unset: 128 MB, or for a Madeira Dock launch the size of the largest such exe in the game's folder (The Adventures of Elliot: 473 MB -> 480). The JIT pool then starts above it and is that much smaller, so a large one also needs env.MADEIRA_X64_IMAGE_NOCOPY = 1 and pool-split = 1. A number sets it (129 to 960); 128 or less keeps 128 MB. Read at launch, the game's own file wins.",
+                "note": "The address range at 0x140000000 kept for a game exe without relocations, which can only run there. Unset: 128 MB, or for a Playbox Dock launch the size of the largest such exe in the game's folder (The Adventures of Elliot: 473 MB -> 480). The JIT pool then starts above it and is that much smaller, so a large one also needs env.MADEIRA_X64_IMAGE_NOCOPY = 1 and pool-split = 1. A number sets it (129 to 960); 128 or less keeps 128 MB. Read at launch, the game's own file wins.",
                 "sources": ["app/Madeira/StikJITHelper.swift"]},
     "pool-low-margin": {"category": "Memory & JIT pool", "title": "Code-buffer region: MB left free below the window",
                 "kind": "int", "default": "128",
@@ -871,7 +871,7 @@ OVERLAY = {
     "avail-phys": {"category": "Memory & JIT pool", "title": "Report the memory left before the app's limit as available",
                 "kind": "bool", "default": "0",
                 "note": "Default off. 1: Windows programs' available physical memory (GlobalMemoryStatusEx) is what "
-                        "remains before Madeira's memory limit instead of the phone's free memory, so Chromium "
+                        "remains before Playbox's memory limit instead of the phone's free memory, so Chromium "
                         "(Social Club, Steam) frees caches below 1000 MB and 400 MB left, and a game can see memory "
                         "running out. Set it in the game's own file; read at session start."},
     # madeira-bcd: the memory before the game (2026-10-09, virtual_ios.c ios_avail_phys / ios_swap_image_flush).
@@ -894,7 +894,7 @@ OVERLAY = {
                 "title": "Tell the game when its video memory budget changes",
                 "kind": "bool", "default": "0",
                 "note": "Read by DXMT's dxgi with the budget-event change. The video memory budget DXGI reports "
-                        "shrinks as Madeira nears its memory limit (vram-trim-mb below it). 1: a game's budget-change event is "
+                        "shrinks as Playbox nears its memory limit (vram-trim-mb below it). 1: a game's budget-change event is "
                         "registered for real, signalled at once and again whenever the budget moves by 32 MB, so a "
                         "game that waits for it (Red Dead Redemption 2) reads the smaller budget and frees textures. "
                         "Off (default): the registration is refused, as before. Set it in the game's own file; read "
@@ -1112,7 +1112,7 @@ OVERLAY = {
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
                 "kind": "bool", "default": "1", "sources": ["build/dxmt-patches/0001-d3d9-index-range-per-draw.patch"],
-                "note": "On by default. A 32-bit Direct3D 9 game writes its index buffers through a copy Madeira keeps; "
+                "note": "On by default. A 32-bit Direct3D 9 game writes its index buffers through a copy Playbox keeps; "
                         "an indexed draw now copies only the indices it reads into the buffer the GPU reads, instead of "
                         "the whole buffer before every draw after a lock (the slowdown in engines that lock a little of "
                         "one big index buffer before each draw, such as Call of Duty's). A lock without NOOVERWRITE still "
@@ -1405,7 +1405,7 @@ OVERLAY = {
     "env.MADEIRA_USD_DIRECT": {"category": "Wine libraries", "title": "Tick count without a fault per call (64-bit)",
                 "kind": "bool", "default": "1",
                 "sources": ["wine/dlls/kernelbase/sync.c", "build/ntdll-unix/signal_arm64_ios.c", "build/ntdll-unix/process_ios.c"],
-                "note": "On by default. 64-bit kernelbase tick/interrupt time getters read Madeira's mapped KUSER_SHARED_DATA page returned via process information class 1011 instead of faulting on 0x7ffe0000 per call. 0: fault path as before."},
+                "note": "On by default. 64-bit kernelbase tick/interrupt time getters read Playbox's mapped KUSER_SHARED_DATA page returned via process information class 1011 instead of faulting on 0x7ffe0000 per call. 0: fault path as before."},
     "env.MADEIRA_AUX_IAT_HEAL_CHILD": {"category": "Wine core (ntdll)", "title": "Direct library calls in child processes",
                 "kind": "bool", "default": "1", "sources": ["build/ntdll-unix/virtual_ios.c"],
                 "note": "On by default. Propagates env.MADEIRA_AUX_IAT_HEAL direct import healing to child processes started after the initial executable (such as games spawned by a launcher). 0: initial process only."},

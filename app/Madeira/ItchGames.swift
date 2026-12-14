@@ -75,7 +75,7 @@ struct ItchGamesSection: View {
                             Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 30)).foregroundStyle(.tint)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Sign in to itch.io").font(.headline)
-                                Text("See the games you bought or claimed on itch.io here and install them without leaving Madeira.")
+                                Text("See the games you bought or claimed on itch.io here and install them without leaving Playbox.")
                                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.leading)
                             }
                             Spacer(minLength: 0)
@@ -351,7 +351,7 @@ struct ItchGameSheet: View {
                     }
                     if let record = item.installed, record.setup != nil, itch.downloads[gameID] == nil {
                         Section("Installer") {
-                            Text("This game comes with an installer. Run installer starts it in the Wine desktop, where it installs into the game's folder on its own (some installers ask a question or two). When it closes, leave the session: Madeira finds the game it installed, and from then on Play starts the game.")
+                            Text("This game comes with an installer. Run installer starts it in the Wine desktop, where it installs into the game's folder on its own (some installers ask a question or two). When it closes, leave the session: Playbox finds the game it installed, and from then on Play starts the game.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -388,7 +388,7 @@ struct ItchGameSheet: View {
                         if item.installed == nil, itch.downloads[gameID] == nil, itch.added.contains(where: { $0.id == gameID }) {
                             Button("Remove from this library", role: .destructive) { itch.removeAdded(gameID); dismiss() }
                         }
-                        Text("Games download directly from itch.io with your account into C:\\itch. Keep Madeira open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running.")
+                        Text("Games download directly from itch.io with your account into C:\\itch. Keep Playbox open while it downloads: in the background iOS allows only a short time, then the download pauses and continues when you return. A download also pauses while a game is running.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } else {
@@ -475,8 +475,8 @@ struct ItchEntrySection: View {
             Text("itch.io")
         } footer: {
             Text(record?.setup != nil
-                 ? "Play runs this game's installer in the Wine desktop. Once it has installed the game, Madeira switches Play to the game's own program."
-                 : "The game starts its own program in Wine. If Madeira picked the wrong program, change it in Launch.")
+                 ? "Play runs this game's installer in the Wine desktop. Once it has installed the game, Playbox switches Play to the game's own program."
+                 : "The game starts its own program in Wine. If Playbox picked the wrong program, change it in Launch.")
         }
         .task(id: id) { await itch.loadChoice(id, force: true) }
         .confirmationDialog("Uninstall \(entry.title)? Its downloaded files are deleted from this device. Saves stored elsewhere are kept.",
@@ -591,7 +591,7 @@ struct ItchSettingsSection: View {
         } header: {
             Text("itch.io")
         } footer: {
-            Text("Madeira signs in with an API key you make on itch.io, kept in this device's Keychain for this device only. Signing out removes it; installed games stay and still play. You can also delete the key on itch.io at any time.")
+            Text("Playbox signs in with an API key you make on itch.io, kept in this device's Keychain for this device only. Signing out removes it; installed games stay and still play. You can also delete the key on itch.io at any time.")
         }
         .onAppear { itch.start() }
         .sheet(isPresented: $showSignIn) { ItchSignInView() }
@@ -619,7 +619,7 @@ struct ItchSignInView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .textContentType(.password)
                 } footer: {
-                    Text("The key lets Madeira see your itch.io library and download your games. It stays on this device.")
+                    Text("The key lets Playbox see your itch.io library and download your games. It stays on this device.")
                 }
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
             }

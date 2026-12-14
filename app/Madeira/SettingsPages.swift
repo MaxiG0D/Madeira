@@ -144,10 +144,10 @@ struct SettingsPageView: View {
     var body: some View {
         Form { content }
             .navigationTitle(page.title).navigationBarTitleDisplayMode(.inline)
-            .alert("Restart Madeira", isPresented: $restartNotice) {
+            .alert("Restart Playbox", isPresented: $restartNotice) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text("Close Madeira from the app switcher and open it again to switch interfaces.")
+                Text("Close Playbox from the app switcher and open it again to switch interfaces.")
             }
             .sheet(item: $sheet, onDismiss: { refresh += 1 }) { sheet in
                 switch sheet {
@@ -192,7 +192,7 @@ struct SettingsPageView: View {
             Section {
                 Button("All settings") { sheet = .allSettings }
             } footer: {
-                Text("Every option Madeira reads from madeira.cfg, by subsystem.")
+                Text("Every option Playbox reads from madeira.cfg, by subsystem.")
             }
         case .credits: SettingsCreditsSection()
         }
@@ -224,7 +224,7 @@ struct SettingsPageView: View {
                 developerUI = on; FrontendChoice.choose(new: !on); restartNotice = true
             }))
         } header: { Text("Interface") } footer: {
-            Text("The developer interface is Madeira's original diagnostic screen. The change applies after Madeira restarts.")
+            Text("The developer interface is Playbox's original diagnostic screen. The change applies after Playbox restarts.")
         }
     }
 }
@@ -243,7 +243,7 @@ struct SettingsCreditsSection: View {
             MadeiraCredit(name: "meshoklv", handle: "meshoklv", role: "Controller fixes for games that ship their own XInput or need focus, touch taps that stay off the mouse, and a crash-guard fix")
             MadeiraCredit(name: "TheHadesc", handle: "TheHadesc", role: "Madeira Dock starts for games whose Steam launch entries do not start at zero, and a touch gamepad that survives the in-game keyboard")
         } header: { Text("Credits") } footer: {
-            Text("Madeira is built on Wine, FEX-Emu, DXMT by Feifan He (3Shain) with the Direct3D 9 frontend by David Acevedo (dacevedo12), rpmalloc by Mattias Jansson, StikDebug, StikJIT and idevice. Thank you to everyone who contributes to these projects.")
+            Text("Playbox is built on Madeira, Wine, FEX-Emu, DXMT by Feifan He (3Shain) with the Direct3D 9 frontend by David Acevedo (dacevedo12), rpmalloc by Mattias Jansson, StikDebug, StikJIT and idevice. Thank you to everyone who contributes to these projects.")
         }
     }
 }

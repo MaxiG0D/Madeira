@@ -350,7 +350,7 @@ import UserNotifications
             guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
             let content = UNMutableNotificationContent()
             content.title = "Your game is paused"
-            content.body = "Madeira kept it running for \(minutes) minutes in the background. Open Madeira to carry on."
+            content.body = "Playbox kept it running for \(minutes) minutes in the background. Open Playbox to carry on."
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "madeira.background-run",
                                                                          content: content, trigger: nil))
         }

@@ -1332,7 +1332,7 @@ struct ContentView: View {
                     developerBody
                 }
             }
-            .navigationTitle("Madeira")
+            .navigationTitle("Playbox")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.regularMaterial, for: .navigationBar)
             // The library keeps a material bar only before iOS 26. From iOS 26 the
@@ -1341,9 +1341,9 @@ struct ContentView: View {
             // progressive blur (as in the App Store), with no hard edge.
             .toolbarBackground(library.enabled && !Self.systemScrollEdge ? .visible : .automatic, for: .navigationBar)
             // A second session cannot start in this process; offer to close Madeira.
-            .alert("Restart Madeira", isPresented: Binding(get: { library.restartNotice != nil },
+            .alert("Restart Playbox", isPresented: Binding(get: { library.restartNotice != nil },
                                                             set: { if !$0 { library.restartNotice = nil } })) {
-                Button("Close Madeira") {
+                Button("Close Playbox") {
                     LogStore.shared.log("[session-once] closed by the user for a restart")
                     exit(0)
                 }
@@ -1720,7 +1720,7 @@ struct ContentView: View {
                         .buttonStyle(.bordered)
                 }
                 if MadeiraDock.enabled {
-                    Button("Madeira Dock") { devSheet = .dock }
+                    Button("Playbox Dock") { devSheet = .dock }
                         .buttonStyle(.bordered)
                 }
                 Button("All settings") { devSheet = .allSettings }
@@ -2191,10 +2191,10 @@ struct ContentView: View {
             }
             .padding()
         }
-        .alert("Restart Madeira", isPresented: $showFrontendRestart) {
+        .alert("Restart Playbox", isPresented: $showFrontendRestart) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Close Madeira from the app switcher and open it again to use the new interface.")
+            Text("Close Playbox from the app switcher and open it again to use the new interface.")
         }
         // One sheet for the strip, not one per button: a sheet attached to a
         // button closed again whenever this often-redrawn screen rebuilt it.
@@ -2419,7 +2419,7 @@ struct ContentView: View {
         if !SigningStatus.current.debuggable, MadeiraConfig.flag("MADEIRA_JIT_SIGNING_CHECK") {
             jitStatus = .unavailable
             logStore.log(String(format: "[jit-signing] get-task-allow is missing (cs-flags=0x%x): no debugger can attach to this copy, "
-                                + "so JIT cannot be enabled. Reinstall Madeira with a development certificate.",
+                                + "so JIT cannot be enabled. Reinstall Playbox with a development certificate.",
                                 SigningStatus.current.flags), level: .error)
             if library.enabled { library.error = SigningStatus.notDebuggableMessage }
             launchAfterJITEnded(started: false)
@@ -2506,7 +2506,7 @@ struct ContentView: View {
         }
         if StikJITHelper.flaggedWithoutDebugger {
             logStore.log("[jit-debugger] launch held: CS_DEBUGGED is set but no debugger is attached; "
-                         + "JIT has to be enabled again from Madeira", level: .error)
+                         + "JIT has to be enabled again from Playbox", level: .error)
             if inLibrary { library.jitNotice = StikJITHelper.noDebuggerMessage }
         } else {
             logStore.log("JIT not enabled. Press 'Enable JIT' first.", level: .error)
@@ -2537,7 +2537,7 @@ struct ContentView: View {
                          message: "\(name)'s saves are still being checked or downloaded. Starting now may leave you on older saves.")
         case .unchecked(let why):
             return .init(appID: appID, kind: .unchecked, title: "Steam Cloud could not be checked",
-                         message: "Madeira does not know whether \(name)'s saves on this device are the latest."
+                         message: "Playbox does not know whether \(name)'s saves on this device are the latest."
                             + (why.map { " (\($0))" } ?? "") + " If another device has newer saves, starting now means choosing between them later.")
         case .conflict(let count):
             return .init(appID: appID, kind: .conflict, title: "Saves differ from Steam Cloud",
@@ -2673,7 +2673,7 @@ struct ContentView: View {
         }
         // ml2021: Big Picture's batch exists only once written; the preflight checks the file.
         if entry.bigPicture == true, !LibraryEntry.writeBigPictureBatch() {
-            library.error = "Big Picture needs Madeira Dock's Steam components (Settings › Steam) to start from."
+            library.error = "Big Picture needs Playbox Dock's Steam components (Settings › Steam) to start from."
             return
         }
         // A GOG game's install-script registry values (The Witcher's launcher needs its
@@ -3561,7 +3561,7 @@ struct ContentView: View {
         do {
             try MadeiraDock.validate(game, drive: MadeiraDock.drive)
             try profile?.validate()
-            guard SteamSignIn.isSignedIn else { throw DockError.message("Sign in to Steam in Madeira before starting Dock.") }
+            guard SteamSignIn.isSignedIn else { throw DockError.message("Sign in to Steam in Playbox before starting Dock.") }
         } catch { fail(error); return }
         // Only one sign-in of the account may be online: the app's own Steam connection
         // (library, playtime, downloads) logs off and its socket closes before the sign-in
@@ -3596,7 +3596,7 @@ struct ContentView: View {
                     throw DockError.message("The launch state changed. Enable JIT and try again.")
                 }
                 guard let signIn = SteamSignIn.credentialsForDock() else {
-                    throw DockError.message("Sign in to Steam in Madeira before starting Dock.")
+                    throw DockError.message("Sign in to Steam in Playbox before starting Dock.")
                 }
                 try MadeiraDock.writeHandoff(account: signIn.accountName, token: signIn.refreshToken, appID: game.id)
             } catch { fail(error); return }
@@ -3924,7 +3924,7 @@ struct SetupGuideView: View {
                     guideRow(
                         icon: "cpu",
                         title: "JIT Compilation",
-                        detail: "Required for x86 code translation. On iOS 26, StikDebug must stay attached — assign the 'universal' or 'MeloNX' JIT script to Madeira in StikDebug."
+                        detail: "Required for x86 code translation. On iOS 26, StikDebug must stay attached — assign the 'universal' or 'MeloNX' JIT script to Playbox in StikDebug."
                     )
                     guideRow(
                         icon: "memorychip",
@@ -3939,15 +3939,15 @@ struct SetupGuideView: View {
                 }
 
                 Section("Setup Steps") {
-                    stepRow(number: 1, text: "Install Madeira via SideStore or Xcode")
+                    stepRow(number: 1, text: "Install Playbox via SideStore or Xcode")
                     stepRow(number: 2, text: "Install GetMoreRam and run it to inject memory entitlements into your App ID")
-                    stepRow(number: 3, text: "Reinstall Madeira with the same IPA to apply injected entitlements")
-                    stepRow(number: 4, text: "In StikDebug, assign the 'universal' JIT script to Madeira and launch it")
-                    stepRow(number: 5, text: "Launch Madeira and tap 'Test JIT' to verify")
+                    stepRow(number: 3, text: "Reinstall Playbox with the same IPA to apply injected entitlements")
+                    stepRow(number: 4, text: "In StikDebug, assign the 'universal' JIT script to Playbox and launch it")
+                    stepRow(number: 5, text: "Launch Playbox and tap 'Test JIT' to verify")
                 }
 
                 Section("About") {
-                    Text("Madeira is a proof-of-concept for running x86 Windows games on iOS using FEX-Emu, Wine, and Metal-based graphics translation.")
+                    Text("Playbox is a proof-of-concept for running x86 Windows games on iOS using FEX-Emu, Wine, and Metal-based graphics translation.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

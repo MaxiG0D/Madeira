@@ -77,7 +77,7 @@ order = [row.index('L("Close session"), "stop.circle"'), row.index('L("Hide live
 require(order == sorted(order), 'glyph order: close session, live log, show desktop')
 require('if dockStart.failure != nil {' in row and 'if dockStart.holding {' in row and 'dockStart.showDesktop(model)' in row,
         'close session only once the Dock stopped; show desktop only while the desktop is held back')
-require('Text("Madeira Dock stopped")' in library and 'DockInstallers.note' in library and 'DockStartStatus.text(' in library,
+require('Text("Playbox Dock stopped")' in library and 'DockInstallers.note' in library and 'DockStartStatus.text(' in library,
         'the starting screen shows the Dock status, the one-time-install note, and a stop with its words')
 status = library[library.index('    private var dockStatus: String {'):]
 status = status[:status.index('\n    }\n')]
@@ -259,8 +259,8 @@ func window(_ image: String, _ w: Int, _ h: Int, visible: Bool = true, drawn: Bo
         let listed = online.merging(["session-requested-app-entitled": "1", "session-subscription-count": "12",
                                      "session-requested-app-listed": "1"]) { $1 }
         let launched = listed.merging(["launch-client-error": "0"]) { $1 }
-        require(text([:]) == "Starting Madeira Dock…", "no field yet: the host is starting")
-        require(text([:], waited: 29) == "Starting Madeira Dock…" && text([:], waited: 30) == "Still starting Madeira Dock…",
+        require(text([:]) == "Starting Playbox Dock…", "no field yet: the host is starting")
+        require(text([:], waited: 29) == "Starting Playbox Dock…" && text([:], waited: 30) == "Still starting Playbox Dock…",
                 "after 30 s without its first field the host is late")
         require(text(started) == "Loading Steam…" && text(loaded) == "Loading Steam…", "host started: Valve's client loads")
         require(text(started, waited: 300) == "Loading Steam…", "late only matters before the host's first field")
@@ -304,18 +304,18 @@ func window(_ image: String, _ w: Int, _ h: Int, visible: Bool = true, drawn: Bo
         require(text([:], installers: true, progress: "Running one-time install 1 of 2: a…", waited: 90) == "Running one-time install 1 of 2: a…",
                 "installs with their progress, never late")
         let finishedWords = "One-time installs finished: 1 of 3 succeeded.\nFailed: b (exit 5), c (exit 7)"
-        require(text([:], installers: true, progress: finishedWords, finished: true) == finishedWords + "\nStarting Madeira Dock…",
+        require(text([:], installers: true, progress: finishedWords, finished: true) == finishedWords + "\nStarting Playbox Dock…",
                 "installs finished: how many succeeded, and the host starts next")
-        require(text([:], installers: true, progress: finishedWords, finished: true, waited: 31) == finishedWords + "\nStill starting Madeira Dock…",
+        require(text([:], installers: true, progress: finishedWords, finished: true, waited: 31) == finishedWords + "\nStill starting Playbox Dock…",
                 "late counts from the installs' end")
-        require(text([:], installers: true, progress: nil, finished: true) == "One-time installs finished.\nStarting Madeira Dock…",
+        require(text([:], installers: true, progress: nil, finished: true) == "One-time installs finished.\nStarting Playbox Dock…",
                 "installs finished without progress words")
         require(text(started, installers: true, progress: finishedWords, finished: true) == "Loading Steam…" &&
                 text(started, installers: true, progress: "x") == "Loading Steam…", "the host's first field ends the installs")
         require(D.hostStarted(["probe-start-bits": "64"]) && !D.hostStarted([:]), "host start")
         require(D.failure(result: nil, words: nil, launching: true) == nil, "no result: the start goes on")
         require(D.failure(result: 0, words: nil, launching: false) == nil, "a normal end after the game's window is not a failure")
-        require(D.failure(result: 0, words: nil, launching: true) == "Madeira Dock exited before a game window appeared. Export the diagnostic log.",
+        require(D.failure(result: 0, words: nil, launching: true) == "Playbox Dock exited before a game window appeared. Export the diagnostic log.",
                 "a normal end before any game window is")
         require(D.failure(result: 35, words: "words", launching: false) == "words", "a failure keeps the report's words")
 

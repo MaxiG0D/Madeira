@@ -437,7 +437,7 @@ struct SteamWorkshopSections: View {
                 Link(destination: url) { Label("Open the Workshop in Safari", systemImage: "safari") }
             }
         } footer: {
-            Text("Items download from Steam with your account into Steam's Workshop folder beside the game, so the game finds them when it starts through Madeira Dock. Subscriptions are your Steam account's, the same as on a PC.")
+            Text("Items download from Steam with your account into Steam's Workshop folder beside the game, so the game finds them when it starts through Playbox Dock. Subscriptions are your Steam account's, the same as on a PC.")
         }
         .task(id: "\(appID) \(steam.workshopReady) \(installed)") { await model.refresh(appID) }
         .alert("Steam Workshop", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {

@@ -139,7 +139,7 @@ final class JITCoordinator: ObservableObject {
             switch self {
             case .setupRequired(let message): return message
             case .pairingMissing: return L("Pair this device or import its pairing file first.")
-            case .scriptMissing: return L("Madeira's JIT script is missing from this installation. Reinstall Madeira.")
+            case .scriptMissing: return L("Playbox's JIT script is missing from this installation. Reinstall Playbox.")
             }
         }
     }
@@ -168,9 +168,9 @@ final class JITCoordinator: ObservableObject {
         var message: String {
             switch self {
             case .vpn:
-                return L("Madeira couldn't reach this device. Connect LocalDevVPN, then try again.")
+                return L("Playbox couldn't reach this device. Connect LocalDevVPN, then try again.")
             case .pairing:
-                return "This device closed the connection, which usually means it no longer accepts Madeira's pairing. Pair again, and check that LocalDevVPN is connected."
+                return "This device closed the connection, which usually means it no longer accepts Playbox's pairing. Pair again, and check that LocalDevVPN is connected."
             }
         }
     }
@@ -203,8 +203,8 @@ final class JITCoordinator: ObservableObject {
 
     var automaticDescription: String {
         StikJITHelper.isAvailable
-            ? L("StikDebug is installed, so Madeira will open it directly.")
-            : L("StikDebug was not detected, so Madeira will use its built-in helper.")
+            ? L("StikDebug is installed, so Playbox will open it directly.")
+            : L("StikDebug was not detected, so Playbox will use its built-in helper.")
     }
 
     func refreshPairingStatus() {
@@ -380,7 +380,7 @@ final class JITCoordinator: ObservableObject {
         try JITPairingFileStore.store(data, source: .onDevice)
         refreshPairingStatus()
         method = .builtIn
-        status = L("Paired in Madeira.")
+        status = L("Paired in Playbox.")
         error = nil
     }
 
@@ -456,14 +456,14 @@ final class JITCoordinator: ObservableObject {
 
         busy = true
         error = nil
-        status = L("Starting Madeira's JIT helper…")
+        status = L("Starting Playbox's JIT helper…")
         var readinessTimer: Timer?
         var readinessFinished = false
         MadeiraBuiltInJIT.send(
             .enable(targetPID: getpid(), pairingData: pairing,
                     scriptBase64: script.base64EncodedString()),
             started: { [weak self] in
-                self?.status = L("Waiting for Madeira's JIT helper to attach…")
+                self?.status = L("Waiting for Playbox's JIT helper to attach…")
                 readinessTimer = StikJITHelper.waitForDebugger { [weak self] result in
                     guard !readinessFinished else { return }
                     readinessFinished = true
@@ -624,7 +624,7 @@ struct JITSettingsSection: View {
             Text("JIT")
         } footer: {
             Text(JITBuiltInVPN.isSupported
-                 ? "Madeira's embedded loopback VPN brings itself up while attaching JIT and disconnects automatically afterward—no LocalDevVPN or Shortcuts app needed."
+                 ? "Playbox's embedded loopback VPN brings itself up while attaching JIT and disconnects automatically afterward—no LocalDevVPN or Shortcuts app needed."
                  : "When LocalDevVPN can't reach this device, Enable JIT runs your \(JITNetworkShortcut.name) shortcut: it turns Cellular Data off when there's no Wi-Fi and connects LocalDevVPN, then puts both back once the game has started. Each run opens Shortcuts for a moment.")
         }
     }
@@ -638,7 +638,7 @@ struct JITSetupView: View {
 
     private var pairingLabel: String {
         switch coordinator.pairingSource {
-        case .onDevice: return L("Paired in Madeira")
+        case .onDevice: return L("Paired in Playbox")
         case .imported: return L("File imported")
         case nil: return L("Not set up")
         }
@@ -668,14 +668,14 @@ struct JITSetupView: View {
                 } header: {
                     Text("JIT method")
                 } footer: {
-                    Text("Automatic uses StikDebug when it is installed. Madeira does not silently change methods after a failure.")
+                    Text("Automatic uses StikDebug when it is installed. Playbox does not silently change methods after a failure.")
                 }
 
                 if coordinator.method != .stikDebug {
                     Section {
                         LabeledContent("Pairing", value: pairingLabel)
                         if OnDevicePairing.isSupported {
-                            Button(coordinator.pairingSource == .onDevice ? L("Pair in Madeira again") : L("Pair in Madeira")) {
+                            Button(coordinator.pairingSource == .onDevice ? L("Pair in Playbox again") : L("Pair in Playbox")) {
                                 pairing.start()
                             }
                             .disabled(pairing.active)
@@ -689,8 +689,8 @@ struct JITSetupView: View {
                         Text("Built-in StikJIT")
                     } footer: {
                         Text(OnDevicePairing.isSupported
-                             ? "Pair in Madeira or import a pairing file made on a computer, connect LocalDevVPN, then check setup. The pairing file is kept in this device's Keychain."
-                             : "Import this device's pairing file, connect LocalDevVPN, then check setup. The pairing file is kept in this device's Keychain. Pairing in Madeira needs iOS 27 or later.")
+                             ? "Pair in Playbox or import a pairing file made on a computer, connect LocalDevVPN, then check setup. The pairing file is kept in this device's Keychain."
+                             : "Import this device's pairing file, connect LocalDevVPN, then check setup. The pairing file is kept in this device's Keychain. Pairing in Playbox needs iOS 27 or later.")
                     }
 
                     Section {
@@ -711,7 +711,7 @@ struct JITSetupView: View {
                                  destination: URL(string: "https://github.com/StikDebug/StikDebug/releases/latest")!)
                         }
                     } footer: {
-                        Text("StikDebug needs a pairing file and an active LocalDevVPN connection. Madeira sends its own script automatically.")
+                        Text("StikDebug needs a pairing file and an active LocalDevVPN connection. Playbox sends its own script automatically.")
                     }
                 }
 

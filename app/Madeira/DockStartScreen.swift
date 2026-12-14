@@ -247,7 +247,7 @@ enum DockStartStatus {
         }
         if hostStarted(fields) { return "Loading Steam…" }
         // Before the host's first field: the one-time installs run first, then the host starts.
-        let starting = waited >= slowAfter ? "Still starting Madeira Dock…" : "Starting Madeira Dock…"
+        let starting = waited >= slowAfter ? "Still starting Playbox Dock…" : "Starting Playbox Dock…"
         guard installers else { return starting }
         guard installsFinished else { return installerProgress ?? "Running this game's one-time installs…" }
         if let restartHint { return (installerProgress ?? "One-time installs finished.") + "\n" + restartHint }
@@ -262,7 +262,7 @@ enum DockStartStatus {
     /// non-zero result is a failure too. nil when the start goes on.
     static func failure(result: Int?, words: String?, launching: Bool) -> String? {
         guard let result, launching || result != 0 else { return nil }
-        return words ?? "Madeira Dock exited before a game window appeared. Export the diagnostic log."
+        return words ?? "Playbox Dock exited before a game window appeared. Export the diagnostic log."
     }
 }
 
