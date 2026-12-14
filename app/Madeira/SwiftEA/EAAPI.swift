@@ -502,11 +502,18 @@ final class EAAPI: @unchecked Sendable {
                 let title = ((base?["title"] as? String) ?? (product["name"] as? String) ?? offer).replacingOccurrences(of: "\n", with: "")
                 let slug = (base?["baseGameSlug"] as? String) ?? (product["gameSlug"] as? String) ?? ""
                 games.append(EAOwnedGame(id: offer, title: title, slug: slug, downloadable: (product["downloadable"] as? Bool) ?? false))
+                let status = (user?["status"] as? String) ?? "-"
+                EALog.event("[ea-api] owned offer=\(offer) slug=\(slug) downloadable=\((product["downloadable"] as? Bool) ?? false) status=\(status)")
             }
             next = page["next"] as? String
             pages += 1
         } while next != nil && !(next ?? "").isEmpty && pages < 50
         // One offer per game: the first (EA lists an offer per edition).
+        var bySlug: [String: [String]] = [:]
+        for game in games { bySlug[game.slug.isEmpty ? game.id : game.slug, default: []].append(game.id) }
+        for (slug, offers) in bySlug where offers.count > 1 {
+            EALog.event("[ea-api] editions slug=\(slug) offers=\(offers.joined(separator: ","))")
+        }
         var seen = Set<String>()
         games = games.filter { seen.insert($0.slug.isEmpty ? $0.id : $0.slug).inserted }
         await fillCatalog(&games)
