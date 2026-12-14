@@ -1,0 +1,195 @@
+Windows/ARM64EC: O(1) direct-mapped alias cache for x64->EC calls
+
+ExitFunctionECJit and ExitFunctionSuspendResumePoint previously kept only a
+1-entry MRU cache (IOS_FRAME_ALIAS_HINT / IosAliasLast) and fell back to a
+backwards linear walk over all IosAliasEntries (160+ entries in UE4 games).
+Interleaved cross-DLL calls (TlsGetValue, memcpy, GetCurrentThreadId,
+D3D11 AddRef/Release at 5-16M/s) missed on almost every call and spent
+26%-46% of total process CPU walking IosAliasEntries.
+
+Add an 8192-slot direct-mapped 64 KB-granule lookup table IosAliasDirect[]
+(64 KB BSS, 512 MB wrap without collisions) in IosJitAlias.cpp, populated
+when entries are added and cleared on overlap retirement, and replace the
+1-entry hint + duplicate walk loop in Module.S with an O(1) indexed load.
+On collision/miss, ios_ec_xlate_walk still performs the newest-first scan
+and updates IosAliasDirect[slot].
+
+Applies on willfaust/FEX 1dc6ed49 after 0001. Madeira-only: not for FEX-Emu.
+
+diff --git a/Source/Windows/ARM64EC/IosJitAlias.cpp b/Source/Windows/ARM64EC/IosJitAlias.cpp
+index 892901a..618ea9b 100644
+--- a/Source/Windows/ARM64EC/IosJitAlias.cpp
++++ b/Source/Windows/ARM64EC/IosJitAlias.cpp
+@@ -33,6 +33,9 @@ struct IosAliasEntry {
+   uint64_t _Padding;  // Keeps the struct 32-byte to make array stride a power of 2.
+ };
+ constexpr int kMaxEntries = 256;
++constexpr int kDirectBits = 13;
++constexpr int kDirectSlots = 1 << kDirectBits;  // 8192 slots (64 KB BSS; 512 MB wrap at 64 KB granule)
++constexpr uint64_t kDirectMask = kDirectSlots - 1;
+ 
+ // extern "C" storage (not anonymous-namespace) so Module.S's ExitFunctionEC
+ // can reach the table via adrp/:lo12: — it translates the branch target
+@@ -49,6 +52,7 @@ volatile int IosAliasCount = 0;
+  * runtime) are registered late, so oldest-first cost ~150 iterations per
+  * x64->EC call at up to a million calls a second. */
+ IosAliasEntry* volatile IosAliasLast = nullptr;
++alignas(64) IosAliasEntry* volatile IosAliasDirect[kDirectSlots] = {};
+ }
+ 
+ namespace {
+@@ -70,6 +74,39 @@ void WidenJitBounds(uint64_t JitBase, uint64_t Size) {
+          !__atomic_compare_exchange_n(&g_JitHigh, &High, JitBase + Size, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+   }
+ }
++
++void ClearDirectForEntry(uint64_t PeBase, uint64_t Size, IosAliasEntry* Entry) {
++  if (!Size) {
++    return;
++  }
++  if (Size >= (static_cast<uint64_t>(kDirectSlots) << 16)) {
++    for (int s = 0; s < kDirectSlots; s++) {
++      if (__atomic_load_n(&IosAliasDirect[s], __ATOMIC_RELAXED) == Entry) {
++        __atomic_store_n(&IosAliasDirect[s], nullptr, __ATOMIC_RELEASE);
++      }
++    }
++    return;
++  }
++  uint64_t Page = PeBase >> 16;
++  uint64_t EndPage = (PeBase + Size - 1) >> 16;
++  for (uint64_t P = Page; P <= EndPage; P++) {
++    uint64_t Slot = P & kDirectMask;
++    if (__atomic_load_n(&IosAliasDirect[Slot], __ATOMIC_RELAXED) == Entry) {
++      __atomic_store_n(&IosAliasDirect[Slot], nullptr, __ATOMIC_RELEASE);
++    }
++  }
++}
++
++void PopulateDirectForEntry(uint64_t PeBase, uint64_t Size, IosAliasEntry* Entry) {
++  if (!Size || Size > (64ULL << 20)) {
++    return;
++  }
++  uint64_t Page = PeBase >> 16;
++  uint64_t EndPage = (PeBase + Size - 1) >> 16;
++  for (uint64_t P = Page; P <= EndPage; P++) {
++    __atomic_store_n(&IosAliasDirect[P & kDirectMask], Entry, __ATOMIC_RELEASE);
++  }
++}
+ }  // namespace
+ 
+ extern "C" {
+@@ -434,6 +471,7 @@ void BTCpu64IosAddAliasMapping(uint64_t PeBase, uint64_t JitBase, uint64_t Size)
+      * (tools/patch-fex-ios-alias-retire-jit.py). */
+     if ((pb < PeBase + Size && PeBase < pb + sz) || (jb < JitBase + Size && JitBase < jb + sz)) {
+       g_Entries[i].Size = 0;
++      ClearDirectForEntry(pb, sz, &g_Entries[i]);
+       __sync_synchronize();
+     }
+   }
+@@ -445,6 +483,8 @@ void BTCpu64IosAddAliasMapping(uint64_t PeBase, uint64_t JitBase, uint64_t Size)
+       g_Entries[i].JitBase = JitBase;
+       __sync_synchronize();
+       g_Entries[i].Size = Size; // published last: readers see a complete entry
++      __sync_synchronize();
++      PopulateDirectForEntry(PeBase, Size, &g_Entries[i]);
+       return;
+     }
+   }
+@@ -467,9 +507,19 @@ void BTCpu64IosAddAliasMapping(uint64_t PeBase, uint64_t JitBase, uint64_t Size)
+   g_Entries[count].Size = Size;
+   __sync_synchronize();
+   g_EntryCount = count + 1;
++  __sync_synchronize();
++  PopulateDirectForEntry(PeBase, Size, &g_Entries[count]);
+ }
+ 
+ uint64_t IosJitTranslate(uint64_t Addr) {
++  IosAliasEntry* Cached = __atomic_load_n(&IosAliasDirect[(Addr >> 16) & kDirectMask], __ATOMIC_ACQUIRE);
++  if (Cached) {
++    uint64_t pb = Cached->PeBase;
++    uint64_t sz = Cached->Size;
++    if (Addr >= pb && Addr - pb < sz) {
++      return Cached->JitBase + (Addr - pb);
++    }
++  }
+   int count = g_EntryCount;
+   for (int i = 0; i < count; i++) {
+     uint64_t pb = g_Entries[i].PeBase;
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index 668b1d2..803f68f 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -317,30 +317,17 @@ ExitFunctionECJit:
+   strb wzr, [x17, #0x0] // ChpeV2CpuAreaInfo->InSimulation
+   ldr w17, [x28, #IOS_FRAME_SUSPEND_DOORBELL] // *ChpeV2CpuAreaInfo->SuspendDoorbell
+   cbnz w17, ExitFunctionSuspendPoint
+-  ldr x16, [x28, #IOS_FRAME_ALIAS_HINT]
+-  cbz x16, ios_ec_jit_xlate_walk
+-  ldr x23, [x16]        // Entry.PeBase
++  ubfx x17, x9, #16, #13              // slot = (x9 >> 16) & 0x1FFF
++  adrp x16, IosAliasDirect
++  add x16, x16, #:lo12:IosAliasDirect
++  ldr x16, [x16, x17, lsl #3]         // cached IosAliasEntry*
++  cbz x16, ios_ec_xlate_walk
++  ldr x23, [x16]                      // Entry.PeBase
+   sub x23, x9, x23
+-  ldr x4, [x16, #16]    // Entry.Size
++  ldr x4, [x16, #16]                  // Entry.Size
+   cmp x23, x4
+   b.lo ios_ec_xlate_hit
+-ios_ec_jit_xlate_walk:
+-  adrp x17, IosAliasCount
+-  ldr w17, [x17, #:lo12:IosAliasCount]
+-  adrp x16, IosAliasEntries
+-  add x16, x16, #:lo12:IosAliasEntries
+-  add x16, x16, x17, lsl #5   // one past the last entry
+-ios_ec_jit_xlate_loop:
+-  cbz w17, ios_ec_xlate_done
+-  sub x16, x16, #32
+-  sub w17, w17, #1
+-  ldr x23, [x16]        // Entry.PeBase
+-  sub x23, x9, x23
+-  ldr x4, [x16, #16]    // Entry.Size
+-  cmp x23, x4
+-  b.hs ios_ec_jit_xlate_loop
+-  str x16, [x28, #IOS_FRAME_ALIAS_HINT]
+-  b ios_ec_xlate_hit
++  b ios_ec_xlate_walk
+ #endif
+ 
+   // Called into by FEXCore
+@@ -405,13 +392,16 @@ ExitFunctionSuspendResumePoint:
+   // x64 R10 (volatile at this call/ret boundary) and is clobbered by the
+   // entry-thunk path below. NZCV is clobbered by the cmp at check_thunk
+   // regardless.
+-  // ml1116: last-hit entry first, then the table newest-first.
+-  adrp x16, IosAliasLast
+-  ldr x16, [x16, #:lo12:IosAliasLast]
++  // Direct-mapped 64 KB-granule alias cache (8192 slots = 512 MB wrap),
++  // falling back to newest-first linear walk on miss/collision.
++  ubfx x17, x9, #16, #13              // slot = (x9 >> 16) & 0x1FFF
++  adrp x16, IosAliasDirect
++  add x16, x16, #:lo12:IosAliasDirect
++  ldr x16, [x16, x17, lsl #3]
+   cbz x16, ios_ec_xlate_walk
+-  ldr x23, [x16]        // Entry.PeBase
++  ldr x23, [x16]                      // Entry.PeBase
+   sub x23, x9, x23
+-  ldr x4, [x16, #16]    // Entry.Size
++  ldr x4, [x16, #16]                  // Entry.Size
+   cmp x23, x4
+   b.lo ios_ec_xlate_hit
+ ios_ec_xlate_walk:
+@@ -431,8 +421,10 @@ ios_ec_xlate_loop:
+   b.lo ios_ec_xlate_hit_walk
+   b ios_ec_xlate_loop
+ ios_ec_xlate_hit_walk:
+-  adrp x4, IosAliasLast
+-  str x16, [x4, #:lo12:IosAliasLast]
++  ubfx x17, x9, #16, #13
++  adrp x4, IosAliasDirect
++  add x4, x4, #:lo12:IosAliasDirect
++  str x16, [x4, x17, lsl #3]
+ ios_ec_xlate_hit:
+   ldr x4, [x16, #8]     // Entry.JitBase
+   add x9, x4, x23
