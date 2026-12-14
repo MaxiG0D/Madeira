@@ -1409,6 +1409,7 @@ struct ContentView: View {
             // A Home Screen shortcut (madeira://play?exe=...) starts its library entry,
             // now or, from a cold start, once the library is up.
             .onReceive(ShortcutRouter.shared.$pendingExe) { _ in launchPendingShortcut() }
+            .onReceive(ShortcutRouter.shared.$pendingSteamApp) { _ in launchPendingShortcut() }
             .onChange(of: library.enabled) { _, _ in launchPendingShortcut() }
         }
     }
@@ -2574,6 +2575,14 @@ struct ContentView: View {
             ShortcutRouter.shared.pendingExe = nil
             _ = NextSteamApp.take()
             launchShortcut(exe); return
+        }
+        if let appID = ShortcutRouter.shared.pendingSteamApp {
+            ShortcutRouter.shared.pendingSteamApp = nil
+            _ = NextSteamApp.take()
+            guard let entry = library.entries.first(where: { $0.steamAppID == appID }) else {
+                LogStore.shared.log("[shortcut] Steam app \(appID) is not in the library: not started", level: .error); return
+            }
+            launchLibraryEntry(entry); return
         }
         guard LibraryModel.sessionsThisRun == 0, let appID = NextSteamApp.take() else { return }
         guard let entry = library.entries.first(where: { $0.steamAppID == appID }) else {

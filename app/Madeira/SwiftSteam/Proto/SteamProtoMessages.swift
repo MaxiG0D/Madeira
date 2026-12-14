@@ -280,6 +280,39 @@ struct CMsgProtoBufHeader {
     }
 }
 
+// MARK: - Playing session (steammessages_clientserver_2.proto)
+
+/// CMsgClientKickPlayingSession: ends the playing session that blocks this
+/// account (only_stop_game = 1 would stop only its game).
+struct CMsgClientKickPlayingSession {
+    var onlyStopGame = false
+
+    func serialize() -> Data {
+        var encoder = ProtobufEncoder()
+        encoder.writeBool(fieldNumber: 1, value: onlyStopGame)
+        return encoder.data
+    }
+}
+
+/// CMsgClientPlayingSessionState: playing_blocked = 2, playing_app = 3.
+struct CMsgClientPlayingSessionState {
+    var playingBlocked = false
+    var playingApp: UInt32 = 0
+
+    static func deserialize(from data: Data) throws -> Self {
+        var decoder = ProtobufDecoder(data)
+        var msg = Self()
+        while let tag = try decoder.readTag() {
+            switch (tag.fieldNumber, tag.wireType) {
+            case (2, .varint): msg.playingBlocked = try decoder.readVarint() != 0
+            case (3, .varint): msg.playingApp = UInt32(truncatingIfNeeded: try decoder.readVarint())
+            default: try decoder.skip(wireType: tag.wireType)
+            }
+        }
+        return msg
+    }
+}
+
 // MARK: - Authentication Messages
 
 /// Request RSA public key for password encryption

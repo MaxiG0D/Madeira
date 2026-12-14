@@ -33,6 +33,10 @@ enum EMsg: UInt32 {
     case clientLogonResponse = 5515
     case clientLogOff = 5516
     case clientLoggedOff = 5517
+    /// Ends the account's other playing session (Steam's "Continue launch").
+    case clientKickPlayingSession = 9601
+    /// Whether another session of the account is playing, and which app.
+    case clientPlayingSessionState = 9600
     case clientLicenseList = 780
     case clientPICSProductInfoRequest = 8903
     case clientPICSProductInfoResponse = 8904

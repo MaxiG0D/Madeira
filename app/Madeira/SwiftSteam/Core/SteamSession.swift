@@ -24,6 +24,12 @@ class SteamSession {
     /// runs, and Valve's own client must be the only one logged on with this
     /// account (see `suspend()`).
     private(set) var isSuspended = false
+    /// Steam's last ClientPlayingSessionState for this logon: another session of
+    /// the account is playing (`playingBlocked`), and which app. Nil before the
+    /// first one arrives after logon.
+    private(set) var playingSession: (blocked: Bool, app: UInt32)?
+    /// While freePlayingSession waits: other messages Steam sends are logged.
+    private var watchingPlaying = false
 
     // MARK: - Internal State
 
@@ -224,6 +230,51 @@ class SteamSession {
 
     func resume() { isSuspended = false }
 
+    /// What Steam's own client does for "Continue launch": ends another session
+    /// of this account that Steam still counts as playing, so a game can start
+    /// here. That session is usually one that ended without telling Steam (iOS
+    /// closed Playbox under a running game); Steam would otherwise refuse every
+    /// launch with "playing in another session" until its connection times out.
+    /// Logs on if needed; returns within `timeout` seconds whether the account is
+    /// free (true also when nothing blocked it).
+    func freePlayingSession(timeout: TimeInterval = 8) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        do { try await ensureConnected() } catch {
+            SteamLog.event("[steam-playing] not checked: no connection (\(error.localizedDescription))")
+            return false
+        }
+        // Steam sends the state right after logon; give it a moment if it has not landed.
+        let stateDeadline = Date().addingTimeInterval(2)
+        while playingSession == nil, Date() < stateDeadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        // Steam does not always push the state to this connection (it did not on
+        // the iPad while Valve's client was refused with 35), so no state also
+        // sends the kick: it ends nothing when no session plays, and Steam answers
+        // it with the state.
+        if let state = playingSession, !state.blocked { return true }
+        SteamLog.event("[steam-playing] " + (playingSession.map { "another session plays app=\($0.app)" } ?? "no state from Steam")
+                       + ": ending any other playing session")
+        playingSession = nil
+        watchingPlaying = true
+        defer { watchingPlaying = false }
+        do {
+            try await sendMessage(eMsg: .clientKickPlayingSession, body: CMsgClientKickPlayingSession().serialize())
+        } catch {
+            SteamLog.event("[steam-playing] kick not sent (\(error.localizedDescription))")
+            return false
+        }
+        while Date() < deadline {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if playingSession?.blocked == false {
+                SteamLog.event("[steam-playing] no other session plays now")
+                return true
+            }
+        }
+        SteamLog.event("[steam-playing] after \(Int(timeout)) s: " + (playingSession == nil ? "no answer from Steam" : "Steam still reports the other session"))
+        return false
+    }
+
     /// Log in using the refresh token from the auth flow.
     /// NOTE: Despite the parameter name, CM logon requires the *refresh* token (audience: "renew"),
     /// not the access token (audience: "web"). The CMsgClientLogon.access_token field accepts both,
@@ -420,6 +471,7 @@ class SteamSession {
         connectionState = .disconnected
         steamID = 0
         sessionID = 0
+        playingSession = nil
         SteamLog.trace("Session disconnected")
     }
 
@@ -764,6 +816,10 @@ class SteamSession {
 
     private func handleUnsolicitedMessage(_ message: SteamMessageCodec.IncomingMessage) {
         switch message.rawEMsg {
+        case EMsg.clientPlayingSessionState.rawValue:
+            guard let state = try? CMsgClientPlayingSessionState.deserialize(from: message.body) else { return }
+            playingSession = (state.playingBlocked, state.playingApp)
+            SteamLog.event("[steam-playing] blocked=\(state.playingBlocked ? 1 : 0) app=\(state.playingApp)")
         case EMsg.clientLoggedOff.rawValue:
             SteamLog.trace("Received ClientLoggedOff")
             handleDisconnect(error: nil)
@@ -778,6 +834,7 @@ class SteamSession {
                 SteamLog.trace("Late ClientLogOnResponse: eresult=\(eResult)\(label)")
             }
         default:
+            if watchingPlaying { SteamLog.event("[steam-playing] Steam sent EMsg \(message.rawEMsg) (\(message.body.count) bytes)") }
             SteamLog.trace("Unhandled EMsg \(message.rawEMsg) (\(message.body.count) bytes)")
         }
     }

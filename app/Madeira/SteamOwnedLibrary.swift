@@ -1174,6 +1174,12 @@ final class SteamOwnedLibrary: ObservableObject {
     /// Returns when the account is free; the connection stays closed until
     /// `dockEnded()` and the end of the session.
     func prepareDock() async {
+        // While the app's connection is still allowed: a stale playing session
+        // of this account (an earlier game session iOS ended) would make Steam
+        // refuse the launch with "playing in another session" (Dock error 35).
+        if gate.open, signedIn, SteamSignIn.flag("MADEIRA_STEAM_KICK_PLAYING_SESSION", default: true) {
+            _ = await session.freePlayingSession()
+        }
         let running = active?.task
         sessionChanged(active: true)
         await running?.value
