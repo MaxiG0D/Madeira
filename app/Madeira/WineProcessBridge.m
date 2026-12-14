@@ -820,6 +820,43 @@ static void madeira_overlay_vcruntime32(NSFileManager *fm, NSString *prefix)
     dprintf(STDERR_FILENO, "[WineProc] Symlinked %d MS VC++ x86 runtime DLLs over i386 builtins (Documents/vcruntime32; MADEIRA_VCREDIST_X86=0 leaves them out)\n", linked);
 }
 
+/* Prune dangling symlinks that point into a previous (deleted) .app bundle UUID.
+ * On case-sensitive iPadOS, a dead uppercase symlink left by an earlier build
+ * (e.g. sysx64/WLDAP32.dll -> .../OLD-UUID/Madeira.app/...) shadows the new
+ * lowercase symlink (sysx64/wldap32.dll) and causes STATUS_DLL_NOT_FOUND.
+ * Real files, directories, working symlinks, and non-bundle symlinks are untouched. */
+static int madeira_prune_stale_bundle_symlinks(const char *dir_path, const char *label)
+{
+    if (!dir_path || !*dir_path) return 0;
+    DIR *d = opendir(dir_path);
+    if (!d) return 0;
+    int pruned = 0;
+    struct dirent *ent;
+    char full[PATH_MAX];
+    char target[PATH_MAX];
+    while ((ent = readdir(d)) != NULL)
+    {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        int n = snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(full)) continue;
+        struct stat lst;
+        if (lstat(full, &lst) != 0 || !S_ISLNK(lst.st_mode)) continue;
+        struct stat st;
+        if (stat(full, &st) == 0) continue;
+        if (errno != ENOENT && errno != ENOTDIR) continue;
+        ssize_t tlen = readlink(full, target, sizeof(target) - 1);
+        if (tlen <= 0) continue;
+        target[tlen] = '\0';
+        if (!strstr(target, ".app/")) continue;
+        if (unlink(full) == 0) pruned++;
+    }
+    closedir(d);
+    if (pruned > 0)
+        dprintf(STDERR_FILENO, "[WineProc] Pruned %d stale bundle symlink(s) in %s\n",
+                pruned, label ? label : dir_path);
+    return pruned;
+}
+
 /* C:\windows\syswow64: the i386 farm, the Windows name for this pattern. A
  * 32-bit process's system32 is redirected here, and the unix loader's
  * machine -> directory mapping looks here for the 32-bit ntdll, kernel32 and
@@ -832,6 +869,7 @@ static void madeira_link_syswow64(NSFileManager *fm, NSString *prefix, NSString 
     int linked = 0;
 
     [fm createDirectoryAtPath:farmDir withIntermediateDirectories:YES attributes:nil error:nil];
+    madeira_prune_stale_bundle_symlinks(farmDir.fileSystemRepresentation, "syswow64");
     for (NSString *f in [fm contentsOfDirectoryAtPath:source error:nil])
     {
         if ([f hasPrefix:@"."]) continue;
@@ -2230,6 +2268,7 @@ static void *wine_process_thread(void *arg) {
             NSFileManager *fm = [NSFileManager defaultManager];
 
             [fm createDirectoryAtPath:sys32Dir withIntermediateDirectories:YES attributes:nil error:nil];
+            madeira_prune_stale_bundle_symlinks(sys32Dir.fileSystemRepresentation, "system32");
 
             NSArray *dlls = [fm contentsOfDirectoryAtPath:dllSource error:nil];
             int linked = 0;
@@ -2295,6 +2334,7 @@ static void *wine_process_thread(void *arg) {
                     NSString *archSource = [bundlePath stringByAppendingPathComponent:
                         [NSString stringWithUTF8String:farms[i].arch]];
                     [fm createDirectoryAtPath:farmDir withIntermediateDirectories:YES attributes:nil error:nil];
+                    madeira_prune_stale_bundle_symlinks(farmDir.fileSystemRepresentation, farms[i].farm);
                     NSArray *files = [fm contentsOfDirectoryAtPath:archSource error:nil];
                     int farmLinked = 0;
                     for (NSString *f in files) {
