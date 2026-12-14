@@ -321,6 +321,18 @@ final class CouchCatalog: ObservableObject {
         rebuild()
     }
 
+    /// The store lists a newer build than the one installed (Steam, EA); Install updates it.
+    func updateAvailable(_ title: CouchTitle) -> Bool {
+        guard title.installed, transfers[title.id] == nil else { return false }
+        switch title.key {
+        case .steam(let id):
+            let games = SteamGamesModel.shared
+            return SteamOwnedLibrary.shared.updateAvailable(appID: id, installedBuild: games.builds[id], installedBranch: games.branches[id])
+        case .ea(let id): return EALibrary.shared.updateAvailable(id)
+        default: return false
+        }
+    }
+
     /// A store install that Madeira's own downloads made, so Uninstall may delete it.
     func canUninstall(_ title: CouchTitle) -> Bool {
         guard title.installed else { return false }

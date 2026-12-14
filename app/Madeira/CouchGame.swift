@@ -148,7 +148,11 @@ struct CouchGamePage: View {
         .onAppear(perform: load)
         .onChange(of: title?.installed) { _, _ in load() }
         .task(id: "\(titleID) \(title?.installed == true) \(catalog.transfers[titleID] == nil)") {
-            guard let title, !title.installed else { info = nil; return }
+            guard let title, !title.installed else {
+                info = nil
+                if case .ea(let id) = self.title?.key { await EALibrary.shared.checkForUpdate(id) }
+                return
+            }
             info = catalog.installInfo(title)
             await catalog.loadInstallInfo(title)
             info = catalog.installInfo(title)
@@ -220,6 +224,10 @@ struct CouchGamePage: View {
                     .lineLimit(3).minimumScaleFactor(0.6)
                 HStack(spacing: 12) {
                     CouchPlayButton(title: title, id: "game.play", entry: entry)
+                    if catalog.updateAvailable(title) {
+                        CouchButtonFace(title: "Update", symbol: "arrow.down")
+                            .couchFocusable("game.update") { catalog.install(title) }
+                    }
                     if let entry {
                         CouchButtonFace(title: nil, symbol: "ellipsis")
                             .couchFocusable("game.more") { model.save(entry); moreSettings(entry) }
