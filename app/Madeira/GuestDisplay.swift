@@ -220,7 +220,13 @@ enum ResolutionChoices {
     }
 
     static func defaultSize(for s: Screen = screen) -> (w: Int, h: Int) { shape(s, pixels: budgets[defaultBudget].pixels) }
-    static var defaultValue: String { let d = defaultSize(); return "\(d.w)x\(d.h)" }
+    /// A new game's resolution: the screen's own pixels, as the native choice lists it
+    /// (up to 3840×2160); a larger screen keeps the default budget's size.
+    static var defaultValue: String {
+        let native = (w: Int(screen.pixels.width), h: Int(screen.pixels.height))
+        if native.w > 0, native.w <= 3840, native.h <= 2160 { return "\(native.w)x\(native.h)" }
+        let d = defaultSize(); return "\(d.w)x\(d.h)"
+    }
 
     /// madeira-bcd: the screen's shape at `lines` lines, the width a multiple of 8.
     static func lines(_ s: Screen, _ lines: Int) -> (w: Int, h: Int) {
