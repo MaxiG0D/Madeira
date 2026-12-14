@@ -14218,6 +14218,226 @@ static struct wine_rb_entry *find_view_inside_range( void **base_ptr, void **end
  * Try mmaping some expected free memory region, eventually stepping and
  * retrying inside it, and return where it actually succeeded, or NULL.
  */
+/* MADEIRA_VA_FAST_SCAN (default 1; 0 restores the uncached full scan):
+ * keeps a foreign Mach-region interval cache, a 16-entry recently-freed VA
+ * hint, and a per-window next-fit cursor for map_free_area() so 64-bit
+ * titles with tens of thousands of views (e.g. UE4 FMallocBinned2) don't
+ * re-walk the tree and repeat thousands of EEXIST+mach_vm_region traps per
+ * VirtualAlloc. virtual_mutex is held on every access. */
+static int ios_va_fast_scan_enabled( void )
+{
+    static int on = -1;
+
+    if (on < 0)
+    {
+        const char *e = getenv( "MADEIRA_VA_FAST_SCAN" );
+        on = !(e && e[0] == '0' && !e[1]);
+    }
+    return on;
+}
+
+#define IOS_FOREIGN_CACHE_MAX 4096
+struct ios_foreign_span { uintptr_t lo, hi; };
+static struct ios_foreign_span ios_foreign_cache[IOS_FOREIGN_CACHE_MAX];
+static unsigned int ios_foreign_cache_count;
+static unsigned long ios_foreign_cache_skips;
+
+static void ios_foreign_cache_add( uintptr_t lo, uintptr_t hi )
+{
+    unsigned int l = 0, r = ios_foreign_cache_count, idx, end_idx;
+
+    if (lo >= hi) return;
+    while (l < r)
+    {
+        unsigned int m = l + (r - l) / 2;
+        if (ios_foreign_cache[m].hi < lo) l = m + 1;
+        else r = m;
+    }
+    idx = l;
+    end_idx = idx;
+    while (end_idx < ios_foreign_cache_count && ios_foreign_cache[end_idx].lo <= hi)
+        end_idx++;
+    if (idx < end_idx)
+    {
+        uintptr_t new_lo = lo < ios_foreign_cache[idx].lo ? lo : ios_foreign_cache[idx].lo;
+        uintptr_t new_hi = hi > ios_foreign_cache[end_idx - 1].hi ? hi : ios_foreign_cache[end_idx - 1].hi;
+
+        ios_foreign_cache[idx].lo = new_lo;
+        ios_foreign_cache[idx].hi = new_hi;
+        if (end_idx > idx + 1)
+        {
+            unsigned int drop = end_idx - (idx + 1);
+            if (end_idx < ios_foreign_cache_count)
+                memmove( &ios_foreign_cache[idx + 1], &ios_foreign_cache[end_idx],
+                         (ios_foreign_cache_count - end_idx) * sizeof(ios_foreign_cache[0]) );
+            ios_foreign_cache_count -= drop;
+        }
+        return;
+    }
+    if (ios_foreign_cache_count >= IOS_FOREIGN_CACHE_MAX) return;
+    if (idx < ios_foreign_cache_count)
+        memmove( &ios_foreign_cache[idx + 1], &ios_foreign_cache[idx],
+                 (ios_foreign_cache_count - idx) * sizeof(ios_foreign_cache[0]) );
+    ios_foreign_cache[idx].lo = lo;
+    ios_foreign_cache[idx].hi = hi;
+    ios_foreign_cache_count++;
+}
+
+static void ios_foreign_cache_remove( uintptr_t lo, uintptr_t hi )
+{
+    unsigned int l = 0, r = ios_foreign_cache_count, idx;
+
+    if (lo >= hi || !ios_foreign_cache_count) return;
+    while (l < r)
+    {
+        unsigned int m = l + (r - l) / 2;
+        if (ios_foreign_cache[m].hi <= lo) l = m + 1;
+        else r = m;
+    }
+    idx = l;
+    while (idx < ios_foreign_cache_count && ios_foreign_cache[idx].lo < hi)
+    {
+        struct ios_foreign_span s = ios_foreign_cache[idx];
+        if (s.lo < lo && s.hi > hi)
+        {
+            ios_foreign_cache[idx].hi = lo;
+            if (ios_foreign_cache_count < IOS_FOREIGN_CACHE_MAX)
+            {
+                if (idx + 1 < ios_foreign_cache_count)
+                    memmove( &ios_foreign_cache[idx + 2], &ios_foreign_cache[idx + 1],
+                             (ios_foreign_cache_count - idx - 1) * sizeof(ios_foreign_cache[0]) );
+                ios_foreign_cache[idx + 1].lo = hi;
+                ios_foreign_cache[idx + 1].hi = s.hi;
+                ios_foreign_cache_count++;
+            }
+            break;
+        }
+        if (s.lo < lo)
+        {
+            ios_foreign_cache[idx].hi = lo;
+            idx++;
+        }
+        else if (s.hi > hi)
+        {
+            ios_foreign_cache[idx].lo = hi;
+            break;
+        }
+        else
+        {
+            unsigned int end_del = idx + 1;
+            while (end_del < ios_foreign_cache_count && ios_foreign_cache[end_del].hi <= hi)
+                end_del++;
+            if (end_del < ios_foreign_cache_count)
+                memmove( &ios_foreign_cache[idx], &ios_foreign_cache[end_del],
+                         (ios_foreign_cache_count - end_del) * sizeof(ios_foreign_cache[0]) );
+            ios_foreign_cache_count -= (end_del - idx);
+        }
+    }
+}
+
+static int ios_foreign_cache_find( uintptr_t addr, size_t size, uintptr_t *out_lo, uintptr_t *out_hi )
+{
+    unsigned int l = 0, r = ios_foreign_cache_count;
+    uintptr_t end_addr = addr + size;
+
+    if (!r || !size || end_addr < addr) return 0;
+    while (l < r)
+    {
+        unsigned int m = l + (r - l) / 2;
+        if (ios_foreign_cache[m].hi <= addr) l = m + 1;
+        else r = m;
+    }
+    if (l < ios_foreign_cache_count && ios_foreign_cache[l].lo < end_addr)
+    {
+        *out_lo = ios_foreign_cache[l].lo;
+        *out_hi = ios_foreign_cache[l].hi;
+        return 1;
+    }
+    return 0;
+}
+
+#define IOS_FREED_HINT_MAX 16
+struct ios_freed_hint_entry { void *base; size_t size; };
+static struct ios_freed_hint_entry ios_freed_hint[IOS_FREED_HINT_MAX];
+static unsigned int ios_freed_hint_count;
+
+static void ios_freed_hint_push( void *base, size_t size )
+{
+    if (!ios_va_fast_scan_enabled() || !base || !size) return;
+    if (ios_freed_hint_count == IOS_FREED_HINT_MAX)
+    {
+        memmove( &ios_freed_hint[0], &ios_freed_hint[1],
+                 (IOS_FREED_HINT_MAX - 1) * sizeof(ios_freed_hint[0]) );
+        ios_freed_hint_count--;
+    }
+    ios_freed_hint[ios_freed_hint_count].base = base;
+    ios_freed_hint[ios_freed_hint_count].size = size;
+    ios_freed_hint_count++;
+}
+
+#define IOS_VA_CURSOR_MAX 8
+struct ios_va_cursor
+{
+    void *win_base, *win_end, *cursor;
+    int top_down;
+    unsigned long stamp;
+};
+static struct ios_va_cursor ios_va_cursors[IOS_VA_CURSOR_MAX];
+static unsigned int ios_va_cursor_count;
+static unsigned long ios_va_cursor_seq;
+
+static void *ios_va_cursor_get( void *base, void *end, int top_down )
+{
+    unsigned int i;
+
+    for (i = 0; i < ios_va_cursor_count; i++)
+    {
+        if (ios_va_cursors[i].win_base == base && ios_va_cursors[i].win_end == end &&
+            ios_va_cursors[i].top_down == top_down)
+        {
+            ios_va_cursors[i].stamp = ++ios_va_cursor_seq;
+            return ios_va_cursors[i].cursor;
+        }
+    }
+    return NULL;
+}
+
+static void ios_va_cursor_set( void *base, void *end, int top_down, void *cursor )
+{
+    unsigned int i, slot = 0;
+    unsigned long best_stamp;
+
+    for (i = 0; i < ios_va_cursor_count; i++)
+    {
+        if (ios_va_cursors[i].win_base == base && ios_va_cursors[i].win_end == end &&
+            ios_va_cursors[i].top_down == top_down)
+        {
+            ios_va_cursors[i].cursor = cursor;
+            ios_va_cursors[i].stamp = ++ios_va_cursor_seq;
+            return;
+        }
+    }
+    if (ios_va_cursor_count < IOS_VA_CURSOR_MAX)
+        slot = ios_va_cursor_count++;
+    else
+    {
+        best_stamp = ios_va_cursors[0].stamp;
+        for (i = 1; i < IOS_VA_CURSOR_MAX; i++)
+        {
+            if (ios_va_cursors[i].stamp < best_stamp)
+            {
+                best_stamp = ios_va_cursors[i].stamp;
+                slot = i;
+            }
+        }
+    }
+    ios_va_cursors[slot].win_base = base;
+    ios_va_cursors[slot].win_end = end;
+    ios_va_cursors[slot].cursor = cursor;
+    ios_va_cursors[slot].top_down = top_down;
+    ios_va_cursors[slot].stamp = ++ios_va_cursor_seq;
+}
+
 /* ml211: ask Mach where the mapping occupying `addr` ends, so the scan can jump over it.
  *
  * Wine's rb tree only knows Wine's OWN views (53 in a Steam run), but the [furniture]
@@ -14247,6 +14467,8 @@ static int ios_skip_occupied( void *addr, size_t size, size_t align_mask,
     if (rbase > a || !rsize)
         return 0;         /* addr is in a free hole: mmap failed for some other reason
                              (iOS refuses certain addresses), so stepping is correct */
+    if (ios_va_fast_scan_enabled() && rbase + rsize > rbase)
+        ios_foreign_cache_add( (uintptr_t)rbase, (uintptr_t)(rbase + rsize) );
     if (top_down)
     {
         if (rbase < (mach_vm_address_t)size) return 0;
@@ -14346,6 +14568,31 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
             else start = (void *)(uintptr_t)((ios_layerkit_hi + (size_t)step - 1) & ~((uintptr_t)step - 1));
             continue;
         }
+        if (ios_va_fast_scan_enabled())
+        {
+            uintptr_t flo = 0, fhi = 0;
+
+            if (ios_foreign_cache_find( (uintptr_t)start, size, &flo, &fhi ))
+            {
+                ios_foreign_cache_skips++;
+                if (step < 0)
+                {
+                    void *nxt;
+                    if (flo < size) break;
+                    nxt = ROUND_ADDR( (char *)(flo - size), (size_t)(-step) - 1 );
+                    if (nxt >= start) break;
+                    start = nxt;
+                }
+                else if (step > 0)
+                {
+                    uintptr_t nxt = (fhi + (size_t)step - 1) & ~((uintptr_t)step - 1);
+                    if (nxt <= (uintptr_t)start) break;
+                    start = (void *)nxt;
+                }
+                else break;
+                continue;
+            }
+        }
         if (anon_mmap_tryfixed( start, size, unix_prot, 0 ) != MAP_FAILED) return start;
         TRACE( "Found free area is already mapped, start %p.\n", start );
         ios_va_scan_tries++;
@@ -14408,11 +14655,105 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
  * Find a free area between views inside the specified range and map it.
  * virtual_mutex must be held by caller.
  */
+static void *ios_freed_hint_try( void *base, void *end, size_t size, int unix_prot, size_t align_mask )
+{
+    int i;
+
+    for (i = (int)ios_freed_hint_count - 1; i >= 0; i--)
+    {
+        struct ios_freed_hint_entry h = ios_freed_hint[i];
+        uintptr_t flo = 0, fhi = 0;
+        uintptr_t a = (uintptr_t)h.base;
+
+        if (!h.base || !size || a + size < a) continue;
+        if (h.base < base || (char *)h.base + size > (char *)end) continue;
+        if ((a & align_mask) != 0 || h.size < size) continue;
+        if (ios_jit_pool_intersects( h.base, size )) continue;
+        if (ios_jit_pool_size_global && ios_jit_low_size_global &&
+            (uintptr_t)ios_jit_rw_base_global > ios_jit_low_rw_global &&
+            a + size > ios_jit_low_rw_global && a < (uintptr_t)ios_jit_rw_base_global)
+            continue;
+        if (ios_in_layerkit( (unsigned long long)a, size )) continue;
+        if (find_view_range( h.base, size ) ||
+            ios_foreign_cache_find( a, size, &flo, &fhi ))
+        {
+            if ((unsigned int)(i + 1) < ios_freed_hint_count)
+                memmove( &ios_freed_hint[i], &ios_freed_hint[i + 1],
+                         (ios_freed_hint_count - (unsigned int)i - 1) * sizeof(ios_freed_hint[0]) );
+            ios_freed_hint_count--;
+            continue;
+        }
+        if (anon_mmap_tryfixed( h.base, size, unix_prot, 0 ) != MAP_FAILED)
+        {
+            size_t adv = (size + align_mask) & ~(size_t)align_mask;
+            if (adv >= size && adv < h.size)
+            {
+                ios_freed_hint[i].base = (char *)h.base + adv;
+                ios_freed_hint[i].size = h.size - adv;
+            }
+            else
+            {
+                if ((unsigned int)(i + 1) < ios_freed_hint_count)
+                    memmove( &ios_freed_hint[i], &ios_freed_hint[i + 1],
+                             (ios_freed_hint_count - (unsigned int)i - 1) * sizeof(ios_freed_hint[0]) );
+                ios_freed_hint_count--;
+            }
+            return h.base;
+        }
+        if ((unsigned int)(i + 1) < ios_freed_hint_count)
+            memmove( &ios_freed_hint[i], &ios_freed_hint[i + 1],
+                     (ios_freed_hint_count - (unsigned int)i - 1) * sizeof(ios_freed_hint[0]) );
+        ios_freed_hint_count--;
+    }
+    return NULL;
+}
+
 static void *map_free_area_inner( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask );
 static void *map_free_area( void *base, void *end, size_t size, int top_down, int unix_prot, size_t align_mask )
 {
     unsigned long before = ios_layerkit_skips;
-    void *r = map_free_area_inner( base, end, size, top_down, unix_prot, align_mask );
+    unsigned long before_fc = ios_foreign_cache_skips;
+    void *r = NULL;
+
+    if (ios_va_fast_scan_enabled())
+    {
+        void *c;
+
+        if (!top_down && (r = ios_freed_hint_try( base, end, size, unix_prot, align_mask )))
+            return r;
+
+        c = ios_va_cursor_get( base, end, top_down );
+        if (c)
+        {
+            if (!top_down && c > base && c < end && (size_t)((char *)end - (char *)c) >= size)
+                r = map_free_area_inner( c, end, size, 0, unix_prot, align_mask );
+            else if (top_down && c > base && c < end && (size_t)((char *)c - (char *)base) >= size)
+                r = map_free_area_inner( base, c, size, 1, unix_prot, align_mask );
+        }
+        if (!r)
+            r = map_free_area_inner( base, end, size, top_down, unix_prot, align_mask );
+        if (!r && ios_foreign_cache_skips != before_fc)
+        {
+            ios_foreign_cache_count = 0;
+            r = map_free_area_inner( base, end, size, top_down, unix_prot, align_mask );
+        }
+        if (!r && ios_layerkit_enforce && ios_layerkit_skips != before)
+        {
+            /* ml901: the only fit was inside CoreAnimation's range. Failing the
+             * guest here is worse than starving CoreAnimation later, so stop
+             * enforcing for the rest of the process and search again. */
+            ios_layerkit_enforce = 0;
+            dprintf( 2, "[layerkit-range] ml901 exclusion DROPPED: no free area of 0x%lx outside 0x%llx..0x%llx; "
+                        "guest views may now enter CoreAnimation's range\n", (unsigned long)size, ios_layerkit_lo, ios_layerkit_hi );
+            ios_foreign_cache_count = 0;
+            r = map_free_area_inner( base, end, size, top_down, unix_prot, align_mask );
+        }
+        if (r)
+            ios_va_cursor_set( base, end, top_down, top_down ? r : (char *)r + size );
+        return r;
+    }
+
+    r = map_free_area_inner( base, end, size, top_down, unix_prot, align_mask );
     if (!r && ios_layerkit_enforce && ios_layerkit_skips != before)
     {
         /* ml901: the only fit was inside CoreAnimation's range. Failing the
@@ -14581,6 +14922,7 @@ static void remove_reserved_area( void *addr, size_t size )
     TRACE( "removing %p-%p\n", addr, (char *)addr + size );
     mmap_remove_reserved_area( addr, size );
     ios_va_release_note();
+    if (ios_foreign_cache_count) ios_foreign_cache_remove( (uintptr_t)addr, (uintptr_t)addr + size );
 
     /* unmap areas not covered by an existing view */
     WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
@@ -14624,6 +14966,7 @@ static void unmap_area( void *start, size_t size )
     ios_jit_range_tripwire( "unmap_area", start, size, -1, __builtin_return_address(0) );
 
     if (!(size = unmap_area_above_user_limit( start, size ))) return;
+    if (ios_foreign_cache_count) ios_foreign_cache_remove( (uintptr_t)start, (uintptr_t)start + size );
 
     end = (char *)start + size;
 
@@ -15123,6 +15466,11 @@ static void ios_alias_release_view( const void *base, size_t size )
  */
 static void delete_view( struct file_view *view ) /* [in] View */
 {
+    int hint_ok = !(view->protect & (VPROT_SYSTEM | SEC_IMAGE)) &&
+                  !mmap_is_in_reserved_area( view->base, view->size );
+    void *hint_base = view->base;
+    size_t hint_size = view->size;
+
     ios_vh_note( 'd', view );   /* madeira-bcd: view history */
     /* ml989: entered BEFORE any field of `view` is read, so "call never
      * entered" is distinguishable from "died reading the view". */
@@ -15142,6 +15490,7 @@ static void delete_view( struct file_view *view ) /* [in] View */
     unregister_view( view );
     if (ios_retire_trace_armed) ios_retire_mark( "D4r\n" );   /* survived free_ranges asserts */
     free_view( view );
+    if (hint_ok) ios_freed_hint_push( hint_base, hint_size );
     if (ios_retire_trace_armed) ios_retire_mark( "D5<\n" );   /* delete_view complete */
 }
 
