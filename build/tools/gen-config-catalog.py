@@ -179,6 +179,14 @@ OVERLAY = {
                         "separated by commas (e.g. RDR2.exe): threads of these programs get the stack they ask for, "
                         "at least 2 MB, so their stacks take less of the shared memory space. Never list Chromium "
                         "programs (SocialClubHelper.exe, Launcher.exe, steamwebhelper.exe). Read when a thread starts."},
+    "env.MADEIRA_VA_FAST_SCAN": {"category": "Memory & JIT pool",
+                "title": "Fast virtual-address scan (next-fit + foreign cache)",
+                "kind": "bool", "default": "1",
+                "sources": ["build/ntdll-unix/virtual_ios.c"],
+                "note": "On by default. Caches foreign Mach regions seen during free-VA scans, checks recently freed "
+                        "allocations first, and resumes non-top-down scans from a per-window next-fit cursor instead of "
+                        "re-walking tens of thousands of views and triggering thousands of mmap/mach_vm_region traps "
+                        "per allocation. 0: linear scan from window base, as before. Read once per process."},
     "quiet-log": {"category": "Direct3D 12", "title": "Cheaper Direct3D 12 logging (no census frames)",
                 "kind": "bool", "default": "0",
                 "note": "1: the Direct3D 12 runtime's log lines skip OutputDebugString (an exception and a server "
@@ -1081,6 +1089,16 @@ OVERLAY = {
                         "Launcher 132 MB, Social Club 68 MB through a whole RDR2 session). Larger uploads still get a "
                         "block of their own; each named program logs one [small-rings] line. Unset or 0 (default): "
                         "32 MB, as before. Set it in the game's own file; read when the program starts."},
+    # DXMT DynamicBuffer retired-name keep policy (dxmt, build/dxmt-patches/0002-dxmt-dynamic-keep-default.patch).
+    "env.DXMT_DYN_KEEP": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Retained retired names per dynamic buffer",
+                "kind": "int", "default": "1024",
+                "sources": ["dxmt/src/dxmt/dxmt_dynamic.cpp"],
+                "note": "Default 1024 (bounded per buffer by DXMT_DYN_KEEP_KB, default 4096 KB; minimum 64). "
+                        "Keeps retired Metal buffer allocations for hot dynamic constant/vertex buffers instead of "
+                        "trimming back to 64 every time the GPU catches up, avoiding thousands of fresh MTLBuffer "
+                        "allocations per second and the O(depth) census walk. 0: legacy 64-entry trim and per-instance "
+                        "census. Read once per program."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",

@@ -12,6 +12,7 @@ patch that is already applied, and `apply.sh --revert` takes them out. The
 | Patch | What it fixes |
 |---|---|
 | `0001-d3d9-index-range-per-draw.patch` | A 32-bit Direct3D 9 indexed draw copies only the index bytes it reads, instead of the whole index buffer before every draw after a lock (Call of Duty: Black Ops drew at 2 to 20 FPS). `env.MADEIRA_D3D9_INDEX_RANGE = 0` goes back to the whole copy. Checked by `tests/host/check-d3d9-index-range.py` |
+| `0002-dxmt-dynamic-keep-default.patch` | Defaults `DXMT_DYN_KEEP` to `1024` (bounded by `DXMT_DYN_KEEP_KB`, default `4096`) instead of `0`, so hot dynamic constant/vertex buffers retain retired `MTLBuffer` names instead of trimming to 64 and walking the full FIFO every allocate. `env.DXMT_DYN_KEEP = 0` goes back to the 64-entry trim and O(depth) census walk. Checked by `tests/host/check-dxmt-dyn-keep.py` |
 
 A patch must apply on the current `dxmt` pin. When the pin moves, rebase the
 patches onto it (or drop a patch the new pin already covers).
