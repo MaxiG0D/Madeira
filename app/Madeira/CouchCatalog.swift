@@ -4,8 +4,8 @@
 // The couch interface's list of games: every game the library and the stores know,
 // installed or not, in one shape. Installed games open their page and play; the others
 // install through their store's own queue (the same one the standard library uses),
-// and their download shows on the card. The list is rebuilt a moment after any store
-// changes, never while a screen draws.
+// and their download shows on the card. The list is rebuilt at most a few times a second
+// while any store changes (a download's progress among them), never while a screen draws.
 
 import SwiftUI
 import Combine
@@ -55,6 +55,20 @@ struct CouchTransfer: Equatable {
     enum State: Equatable { case queued, active, paused, failed }
     var state: State
     var fraction: Double
+    var done: UInt64 = 0
+    var total: UInt64 = 0
+    var bytesPerSecond: Double = 0
+}
+
+/// What an install takes and what the drive has, as far as the store says.
+struct CouchInstallInfo: Equatable {
+    var download: Int64?
+    var install: Int64?
+    var free: Int64?
+    var fits: Bool {
+        guard let free, let need = install ?? download else { return true }
+        return free >= need
+    }
 }
 
 @MainActor
@@ -83,7 +97,7 @@ final class CouchCatalog: ObservableObject {
             EALibrary.shared.objectWillChange.map { _ in () }.eraseToAnyPublisher(),
         ]
         Publishers.MergeMany(changes)
-            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+            .throttle(for: .milliseconds(400), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] in self?.rebuild() }
             .store(in: &bag)
         rebuild()
@@ -192,24 +206,60 @@ final class CouchCatalog: ObservableObject {
             s == queued ? .queued : s == active ? .active : s == paused ? .paused : .failed
         }
         for (id, d) in SteamOwnedLibrary.shared.downloads {
-            out["steam-\(id)"] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction)
+            out["steam-\(id)"] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction,
+                                           done: d.progress.doneBytes, total: d.progress.totalBytes, bytesPerSecond: d.progress.bytesPerSecond)
         }
         for (id, d) in EpicLibrary.shared.downloads {
-            out["epic-" + id] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction)
+            out["epic-" + id] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction,
+                                           done: d.progress.doneBytes, total: d.progress.totalBytes, bytesPerSecond: d.progress.bytesPerSecond)
         }
         for (id, d) in GOGLibrary.shared.downloads {
-            out["gog-" + id] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction)
+            out["gog-" + id] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction,
+                                           done: d.progress.doneBytes, total: d.progress.totalBytes, bytesPerSecond: d.progress.bytesPerSecond)
         }
         for (id, d) in ItchLibrary.shared.downloads {
-            out["itch-\(id)"] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction)
+            out["itch-\(id)"] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction,
+                                           done: d.progress.doneBytes, total: d.progress.totalBytes, bytesPerSecond: d.progress.bytesPerSecond)
         }
         for (id, d) in EALibrary.shared.downloads {
-            out["ea-" + id] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction)
+            out["ea-" + id] = CouchTransfer(state: state(d.state, queued: .queued, active: .active, paused: .paused), fraction: d.progress.fraction,
+                                           done: d.progress.doneBytes, total: d.progress.totalBytes, bytesPerSecond: d.progress.bytesPerSecond)
         }
         return out
     }
 
     func title(_ id: String) -> CouchTitle? { titles.first { $0.id == id } }
+
+    /// Download size, size on the device and free space for a game not installed yet.
+    func installInfo(_ title: CouchTitle) -> CouchInstallInfo {
+        let documents = URL.documentsDirectory
+        switch title.key {
+        case .steam(let id):
+            let steam = SteamOwnedLibrary.shared
+            let game = steam.game(id)
+            let folder = SteamOwnedLibrary.drive.appendingPathComponent(steam.library(for: id), isDirectory: true)
+            return CouchInstallInfo(download: game?.downloadBytes.map { Int64(clamping: $0) },
+                                    install: game?.installBytes.map { Int64(clamping: $0) },
+                                    free: EpicDownloader.freeSpace(at: FileManager.default.fileExists(atPath: folder.path) ? folder : documents))
+        case .gog(let id):
+            guard case .known(let d, let i) = GOGLibrary.shared.sizes[id] else { return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents)) }
+            return CouchInstallInfo(download: d > 0 ? d : nil, install: i > 0 ? i : nil, free: EpicDownloader.freeSpace(at: documents))
+        case .ea(let id):
+            guard case .known(let d, let i) = EALibrary.shared.sizes[id] else { return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents)) }
+            return CouchInstallInfo(download: d > 0 ? d : nil, install: i > 0 ? i : nil, free: EpicDownloader.freeSpace(at: documents))
+        default:
+            return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents))
+        }
+    }
+
+    /// Asks the stores that size a game on request (GOG, EA); the others know it already or never say.
+    func loadInstallInfo(_ title: CouchTitle) async {
+        switch title.key {
+        case .gog(let id): await GOGLibrary.shared.loadSize(id)
+        case .ea(let id): await EALibrary.shared.loadSize(id)
+        default: break
+        }
+    }
 
     // MARK: Actions
 
@@ -257,6 +307,38 @@ final class CouchCatalog: ObservableObject {
         case .ea(let id): EALibrary.shared.pause(id)
         }
         rebuild()
+    }
+
+    /// A store install that Madeira's own downloads made, so Uninstall may delete it.
+    func canUninstall(_ title: CouchTitle) -> Bool {
+        guard title.installed else { return false }
+        switch title.key {
+        case .entry: return false
+        case .steam(let id): return steamInstall(id) != nil
+        case .epic(let id): return EpicLibrary.shared.installed[id] != nil
+        case .gog(let id): return GOGLibrary.shared.installed[id] != nil
+        case .itch(let id): return ItchLibrary.shared.installed[id] != nil
+        case .ea(let id): return EALibrary.shared.installed[id] != nil
+        }
+    }
+
+    /// Deletes the game's files and its library entry, as the store's own Uninstall does.
+    func uninstall(_ title: CouchTitle) {
+        guard canUninstall(title) else { return }
+        LogStore.shared.log("[couch] uninstall \(title.id)")
+        switch title.key {
+        case .entry: return
+        case .steam(let id): if let game = steamInstall(id) { SteamOwnedLibrary.shared.uninstall(game) }
+        case .epic(let id): EpicLibrary.shared.uninstall(id)
+        case .gog(let id): GOGLibrary.shared.uninstall(id)
+        case .itch(let id): ItchLibrary.shared.uninstall(id)
+        case .ea(let id): EALibrary.shared.uninstall(id)
+        }
+        rebuild()
+    }
+
+    private func steamInstall(_ id: Int) -> DockGame? {
+        SteamGamesModel.shared.games.first { $0.id == id && SteamInstallPaths.isManaged(library: $0.library) }
     }
 
     /// The store's own message when it refused (signed out, invalid library, ...).

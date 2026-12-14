@@ -133,6 +133,8 @@ struct CouchGamePage: View {
     @State private var prefs = BCDGameValues()
     @State private var tab = Tab.display
     @State private var loaded = false
+    @State private var info: CouchInstallInfo?
+    @State private var confirmUninstall = false
 
     private var title: CouchTitle? { catalog.title(titleID) }
 
@@ -148,6 +150,21 @@ struct CouchGamePage: View {
         .couchScope("game", hints: hints, handlers: handlers)
         .onAppear(perform: load)
         .onChange(of: title?.installed) { _, _ in load() }
+        .task(id: "\(titleID) \(title?.installed == true) \(catalog.transfers[titleID] == nil)") {
+            guard let title, !title.installed else { info = nil; return }
+            info = catalog.installInfo(title)
+            await catalog.loadInstallInfo(title)
+            info = catalog.installInfo(title)
+        }
+        .overlay {
+            if confirmUninstall, let title {
+                CouchConfirm(title: title.title, action: "Uninstall", symbol: "trash",
+                             confirm: { confirmUninstall = false; catalog.uninstall(title) },
+                             cancel: { confirmUninstall = false })
+                    .transition(.opacity)
+            }
+        }
+        .animation(Couch.fade, value: confirmUninstall)
         .onDisappear { if let entry { model.save(entry) } }
         .environment(\.couchPlay, play)
     }
@@ -209,6 +226,11 @@ struct CouchGamePage: View {
                         CouchButtonFace(title: nil, symbol: "ellipsis")
                             .couchFocusable("game.more") { model.save(entry); moreSettings(entry) }
                             .accessibilityLabel("More settings")
+                    }
+                    if catalog.canUninstall(title), catalog.transfers[title.id] == nil {
+                        CouchButtonFace(title: nil, symbol: "trash")
+                            .couchFocusable("game.uninstall") { confirmUninstall = true }
+                            .accessibilityLabel("Uninstall")
                     }
                 }
             }
@@ -272,9 +294,21 @@ struct CouchGamePage: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("\(Int(transfer.fraction * 100))%").font(Couch.title(64)).monospacedDigit()
                 CouchProgress(transfer: transfer, height: 8).frame(maxWidth: 420)
+                HStack(spacing: 24) {
+                    if transfer.total > 0 { Text("\(CouchBytes.text(transfer.done)) / \(CouchBytes.text(transfer.total))") }
+                    if transfer.state == .active, transfer.bytesPerSecond > 0 {
+                        Text(CouchBytes.text(UInt64(transfer.bytesPerSecond)) + "/s")
+                    }
+                }
+                .font(Couch.body(17, .medium)).monospacedDigit()
+                .foregroundStyle(Couch.secondary)
             }
             .padding(48)
             .frame(maxHeight: .infinity)
+        } else if let info {
+            CouchInstallFigures(info: info)
+                .padding(48)
+                .frame(maxHeight: .infinity)
         }
     }
 
@@ -424,5 +458,75 @@ struct CouchSettingRow: View {
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(focused ? Couch.text : Couch.surface))
         .scaleEffect(focused ? 1.015 : 1)
         .animation(Couch.focusSpring, value: focused)
+    }
+}
+
+/// What an install takes and what is free, on a game's page before Install.
+struct CouchInstallFigures: View {
+    let info: CouchInstallInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            if let download = info.download { figure("Download", download) }
+            if let install = info.install { figure("On device", install) }
+            if let free = info.free { figure("Free", free, color: info.fits ? Couch.good : Couch.danger) }
+        }
+        .animation(Couch.fade, value: info)
+    }
+
+    private func figure(_ label: String, _ bytes: Int64, color: Color = Couch.text) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(Couch.body(15, .semibold)).foregroundStyle(Couch.faint)
+            Text(CouchBytes.text(bytes)).font(Couch.title(40)).monospacedDigit().foregroundStyle(color)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A destructive choice over the screen: the action, or Cancel (B).
+struct CouchConfirm: View {
+    let title: String
+    let action: String
+    let symbol: String
+    let confirm: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.6).ignoresSafeArea().onTapGesture(perform: cancel)
+            VStack(spacing: 28) {
+                Text(title).font(Couch.title(30)).multilineTextAlignment(.center).lineLimit(2)
+                HStack(spacing: 14) {
+                    CouchButtonFace(title: "Cancel", symbol: nil)
+                        .couchFocusable("confirm.cancel", activate: cancel)
+                    CouchDangerFace(title: action, symbol: symbol)
+                        .couchFocusable("confirm.ok", activate: confirm)
+                }
+            }
+            .padding(40)
+            .frame(maxWidth: 560)
+            .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Couch.surface))
+        }
+        .couchScope("confirm", hints: [CouchHint(button: .a, title: "Select"), CouchHint(button: .b, title: "Cancel")],
+                    handlers: CouchHandlers(buttons: [.b: cancel], initialFocus: { "confirm.cancel" }))
+    }
+}
+
+/// CouchButtonFace in the danger colour.
+struct CouchDangerFace: View {
+    let title: String
+    let symbol: String
+    @Environment(\.couchFocused) private var focused
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 19, weight: .bold))
+            Text(title).font(Couch.body(20, .bold))
+        }
+        .foregroundStyle(focused ? Couch.ground : Couch.danger)
+        .padding(.horizontal, 34)
+        .frame(height: 60)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(focused ? Couch.danger : Color.white.opacity(0.12)))
+        .couchRing(radius: 14, lift: 1.04)
     }
 }

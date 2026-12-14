@@ -14,8 +14,10 @@ struct CouchRoot: View {
     var startDock: (DockGame, Bool) -> Void
 
     enum Tab: Int, CaseIterable {
-        case home, library
-        var title: String { self == .home ? "Home" : "Library" }
+        case home, library, downloads
+        var title: String {
+            switch self { case .home: "Home"; case .library: "Library"; case .downloads: "Downloads" }
+        }
     }
     enum Route: Equatable { case game(String), settings }
 
@@ -118,11 +120,15 @@ struct CouchRoot: View {
 
     @ViewBuilder private var tabContent: some View {
         ZStack {
-            if tab == .home {
+            switch tab {
+            case .home:
                 CouchHome(openGame: { open(.game($0)) }, switchTab: switchTab, openSettings: { open(.settings) })
                     .transition(.opacity.combined(with: .offset(x: -24)))
-            } else {
+            case .library:
                 CouchLibrary(openGame: { open(.game($0)) }, switchTab: switchTab, openSettings: { open(.settings) })
+                    .transition(.opacity)
+            case .downloads:
+                CouchDownloads(openGame: { open(.game($0)) }, switchTab: switchTab, openSettings: { open(.settings) })
                     .transition(.opacity.combined(with: .offset(x: 24)))
             }
         }
@@ -148,13 +154,24 @@ struct CouchTopBar: View {
     let select: (Int) -> Void
     let settings: () -> Void
     @ObservedObject private var focus = CouchFocus.shared
+    @ObservedObject private var catalog = CouchCatalog.shared
 
     var body: some View {
         HStack(spacing: 8) {
             CouchShoulder(button: .lb)
             ForEach(CouchRoot.Tab.allCases, id: \.rawValue) { item in
                 Button { select(item.rawValue - tab.rawValue) } label: {
-                    Text(item.title)
+                    HStack(spacing: 8) {
+                        Text(item.title)
+                        if item == .downloads, !catalog.transfers.isEmpty {
+                            Text("\(catalog.transfers.count)")
+                                .font(Couch.body(13, .bold)).monospacedDigit()
+                                .foregroundStyle(Couch.onAccent)
+                                .padding(.horizontal, 7).frame(minWidth: 22, minHeight: 22)
+                                .background(Capsule().fill(Couch.accent))
+                                .transition(.scale.combined(with: .opacity))
+                        }
+                    }
                         .font(Couch.body(17, .semibold))
                         .foregroundStyle(item == tab ? Couch.ground : Couch.secondary)
                         .padding(.horizontal, 20).frame(height: 42)
