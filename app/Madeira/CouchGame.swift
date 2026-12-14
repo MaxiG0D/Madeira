@@ -125,6 +125,7 @@ struct CouchGamePage: View {
     @ObservedObject private var catalog = CouchCatalog.shared
     @ObservedObject private var model = LibraryModel.shared
     @ObservedObject private var focus = CouchFocus.shared
+    @ObservedObject private var dock = MadeiraDockModel.shared
     @State private var entry: LibraryEntry?
     @State private var prefs = BCDGameValues()
     @State private var tab = Tab.display
@@ -169,6 +170,7 @@ struct CouchGamePage: View {
         guard let title, let found = catalog.entry(for: title) else { entry = nil; return }
         entry = found
         prefs = BCDGameValues(windowsPath: found.windowsPath)
+        if found.steamAppID != nil { dock.refresh() }
         loaded = true
     }
 
@@ -377,6 +379,12 @@ struct CouchGamePage: View {
                 .toggle("vcrt", "Wine's C++ runtime", prefs.wineVCRT) { on in prefs.wineVCRT = on; LibraryPrefs.setWineVCRT(on, for: path) },
                 .toggle("japanese", "Japanese locale", prefs.japanese) { on in prefs.japanese = on; LibraryPrefs.setJapanese(on, for: path) },
             ]
+            // Steam's one-time installs (DirectX, runtimes) before the game: Skip for a game
+            // they stall (Game details › Steam keeps the same choice).
+            if let appID = entry.steamAppID, DockInstallers.choiceEnabled, dock.installPrograms[appID] != nil {
+                list.append(.choice("installers", "One-time installs", [(true, "Run at next start"), (false, "Skip")],
+                                    dock.installRunNext[appID] ?? true) { dock.setRunsInstallers(appID, $0) })
+            }
             if entry.usesLaunchOptions {
                 list.append(.choice("start", "Start", [("direct", "Directly"), ("desktop", "In the Wine desktop")],
                                     entry.runsInDesktop ? "desktop" : "direct") { set(\.launchMode, $0 == "desktop" ? "desktop" : nil) })
