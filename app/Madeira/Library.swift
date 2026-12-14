@@ -199,7 +199,8 @@ struct LibraryEntry: Codable, Identifiable {
     /// How the monitor is scaled to the screen (DisplayMode raw value; nil = Fit).
     var display: String?
     /// FPS limit: 1 = 60, 3 = 30, 4 = 40, 0 = display maximum, 2 = uncapped (madeira_set_vsync_locked).
-    var fpsMode = 1
+    /// A new game starts at the display maximum (120 Hz on ProMotion).
+    var fpsMode = 0
     /// FEX's X87ReducedPrecision for this game: true exports 1 (reduced, fast).
     /// false leaves the engine's default unless `fullX87` asks for full precision:
     /// the 32-bit (WOW64) module runs reduced by default (ml950: full precision
@@ -1008,7 +1009,7 @@ final class LibraryModel: ObservableObject {
     @Published var menu = false
     @Published var performance = false
     @Published var liveLogs = false
-    @Published var fpsMode = 1
+    @Published var fpsMode = 0
     /// The session's controller mode (LibraryEntry.controllerMode): "keys" or nil.
     @Published var controllerMode: String? {
         didSet { if oldValue != controllerMode { applyControllerMode() } }
