@@ -65,6 +65,10 @@ struct CouchInstallInfo: Equatable {
     var download: Int64?
     var install: Int64?
     var free: Int64?
+    /// The store is still asked for the sizes.
+    var loading = false
+    /// The store answered without sizes.
+    var unknown = false
     var fits: Bool {
         guard let free, let need = install ?? download else { return true }
         return free >= need
@@ -242,10 +246,18 @@ final class CouchCatalog: ObservableObject {
                                     install: game?.installBytes.map { Int64(clamping: $0) },
                                     free: EpicDownloader.freeSpace(at: FileManager.default.fileExists(atPath: folder.path) ? folder : documents))
         case .gog(let id):
-            guard case .known(let d, let i) = GOGLibrary.shared.sizes[id] else { return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents)) }
+            let gog = GOGLibrary.shared
+            guard case .known(let d, let i) = gog.sizes[id] else {
+                return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents), loading: gog.signedIn && gog.sizes[id] == nil,
+                                        unknown: gog.sizes[id] != nil)
+            }
             return CouchInstallInfo(download: d > 0 ? d : nil, install: i > 0 ? i : nil, free: EpicDownloader.freeSpace(at: documents))
         case .ea(let id):
-            guard case .known(let d, let i) = EALibrary.shared.sizes[id] else { return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents)) }
+            let ea = EALibrary.shared
+            guard case .known(let d, let i) = ea.sizes[id] else {
+                return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents), loading: ea.signedIn && ea.sizes[id] == nil,
+                                        unknown: ea.sizes[id] != nil)
+            }
             return CouchInstallInfo(download: d > 0 ? d : nil, install: i > 0 ? i : nil, free: EpicDownloader.freeSpace(at: documents))
         default:
             return CouchInstallInfo(free: EpicDownloader.freeSpace(at: documents))

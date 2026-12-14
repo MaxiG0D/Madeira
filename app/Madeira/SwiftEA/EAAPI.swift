@@ -436,7 +436,7 @@ final class EAAPI: @unchecked Sendable {
         let json = try await object(try await authorized(request), method: method)
         if let errors = json["errors"] as? [[String: Any]], let first = errors.first {
             let message = (first["message"] as? String) ?? "unknown error"
-            EALog.event("[ea-api] \(method) failed reason=graphql")
+            EALog.event("[ea-api] \(method) failed reason=graphql message=\(message.prefix(200))")
             throw EAAPIError.graphQL(message)
         }
         guard let data = json["data"] as? [String: Any] else { throw EAAPIError.invalid(method) }

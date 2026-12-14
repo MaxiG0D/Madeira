@@ -467,7 +467,11 @@ struct CouchInstallFigures: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
+            if info.loading {
+                ProgressView().tint(Couch.secondary).controlSize(.large).frame(height: 70)
+            }
             if let download = info.download { figure("Download", download) }
+            if info.unknown { figure("Download", text: "Unknown", color: Couch.faint) }
             if let install = info.install { figure("On device", install) }
             if let free = info.free { figure("Free", free, color: info.fits ? Couch.good : Couch.danger) }
         }
@@ -475,9 +479,13 @@ struct CouchInstallFigures: View {
     }
 
     private func figure(_ label: String, _ bytes: Int64, color: Color = Couch.text) -> some View {
+        figure(label, text: CouchBytes.text(bytes), color: color)
+    }
+
+    private func figure(_ label: String, text: String, color: Color = Couch.text) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(Couch.body(15, .semibold)).foregroundStyle(Couch.faint)
-            Text(CouchBytes.text(bytes)).font(Couch.title(40)).monospacedDigit().foregroundStyle(color)
+            Text(text).font(Couch.title(40)).monospacedDigit().foregroundStyle(color)
         }
         .accessibilityElement(children: .combine)
     }
