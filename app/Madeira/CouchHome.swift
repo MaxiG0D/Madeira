@@ -154,12 +154,31 @@ struct CouchHeroBackdrop: View {
 struct CouchCoverCard: View {
     let title: CouchTitle
     var width: CGFloat
+    /// The game's name under the cover (the Library grid).
+    var showsTitle = false
     @ObservedObject private var catalog = CouchCatalog.shared
     @Environment(\.couchFocused) private var focused
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            cover
+            if showsTitle {
+                Text(title.title)
+                    .font(Couch.body(15, focused ? .semibold : .medium))
+                    .foregroundStyle(focused ? Couch.text : (title.installed ? Couch.secondary : Couch.faint))
+                    .lineLimit(1)
+                    .frame(width: width, alignment: .leading)
+                    .offset(y: focused ? 6 : 0)
+                    .animation(Couch.focusSpring, value: focused)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(title.title)
+    }
+
+    private var cover: some View {
         let transfer = catalog.transfers[title.id]
-        ZStack(alignment: .bottomLeading) {
+        return ZStack(alignment: .bottomLeading) {
             CouchArt(title: title)
                 .saturation(title.installed || transfer != nil ? 1 : 0.35)
                 .opacity(title.installed || transfer != nil ? 1 : 0.7)
@@ -178,8 +197,6 @@ struct CouchCoverCard: View {
         .frame(width: width, height: width * 1.5)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .couchRing(radius: 14, lift: 1.07)
-        .accessibilityElement()
-        .accessibilityLabel(title.title)
     }
 }
 

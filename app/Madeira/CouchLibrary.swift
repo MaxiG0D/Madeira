@@ -83,9 +83,9 @@ struct CouchLibrary: View {
                 let width = (inner - spacing * CGFloat(count - 1)) / CGFloat(count)
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: false) {
-                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: count), spacing: 26) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: count), spacing: 30) {
                             ForEach(items) { title in
-                                CouchCoverCard(title: title, width: width)
+                                CouchCoverCard(title: title, width: width, showsTitle: true)
                                     .couchFocusable("lib.card." + title.id) { openGame(title.id) }
                             }
                         }
