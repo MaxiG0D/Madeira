@@ -22,15 +22,13 @@ extension EnvironmentValues {
 
 @MainActor
 enum CouchLauncher {
-    /// Starts an installed game as Game details' Play does: the same checks, the same
-    /// flood from the button into the starting screen.
-    static func start(_ entry: LibraryEntry, from frame: CGRect, play: @escaping (LibraryEntry) -> Void) {
+    /// Starts an installed game as Game details' Play does, with the same checks. The
+    /// starting screen fades in over the couch on its own: Game details' flood out of
+    /// the Play button (LaunchCurtain) grows to grey and gathers into a cover, which
+    /// reads as a zoom in and back out from a couch screen.
+    static func start(_ entry: LibraryEntry, play: @escaping (LibraryEntry) -> Void) {
         let model = LibraryModel.shared
         if let blocker = LibraryLaunchGate.blocker(for: entry) { model.error = blocker; return }
-        let steamCover = entry.coverFile == nil ? entry.steamAppID : nil
-        LaunchCurtain.shared.begin(from: frame, appID: steamCover, artwork: steamCover.flatMap { id in
-            SteamGamesRules.artwork(appID: id) { SteamOwnedLibrary.shared.game($0) }.first
-        })
         model.prepare(entry)
         LogStore.shared.log("[couch] play \(entry.title)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
@@ -48,7 +46,6 @@ struct CouchPlayButton: View {
     @ObservedObject private var catalog = CouchCatalog.shared
     @ObservedObject private var model = LibraryModel.shared
     @Environment(\.couchPlay) private var play
-    @State private var frame: CGRect = .zero
 
     var body: some View {
         let transfer = catalog.transfers[title.id]
@@ -61,7 +58,6 @@ struct CouchPlayButton: View {
                 CouchButtonFace(title: "Install", symbol: "arrow.down", primary: true)
             }
         }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
         .couchFocusable(id, activate: activate)
     }
 
@@ -72,7 +68,7 @@ struct CouchPlayButton: View {
         }
         if title.installed {
             guard model.startingJIT == nil, let entry = entry ?? catalog.entry(for: title) else { return }
-            CouchLauncher.start(entry, from: frame, play: play)
+            CouchLauncher.start(entry, play: play)
         } else {
             install()
         }
