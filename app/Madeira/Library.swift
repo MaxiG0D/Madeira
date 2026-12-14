@@ -108,6 +108,7 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
     private var last: UInt16 = 0
     private var announced = false
     private let allowed = MadeiraConfig.flag("MADEIRA_FRONTEND_CONTROLLER")
+    private var couchGuide: Bool { UserDefaults.standard.object(forKey: CouchUI.key) == nil ? true : UserDefaults.standard.bool(forKey: CouchUI.key) }
     var ownsInput: Bool { lock.lock(); defer { lock.unlock() }; return enabled && owns }
     func configure(enabled: Bool, ownsInput: Bool) {
         lock.lock(); self.enabled = enabled && allowed; owns = ownsInput; lock.unlock()
@@ -128,6 +129,8 @@ final class LibraryController: ObservableObject, @unchecked Sendable {
         var command: String?
         // Reserve the Back+Start chord in gameplay, leaving ordinary Start intact.
         if !own, buttons & 0x30 == 0x30, pressed & 0x30 != 0 { command = "menu" }
+        // The couch interface: the pad's Home (guide) button opens and closes the menu too.
+        if couchGuide, pressed & 0x400 != 0 { command = "menu" }
         if own {
             for (mask, name): (UInt16, String) in [(1, "up"), (2, "down"), (4, "left"), (8, "right"), (0x1000, "accept"), (0x2000, "back"), (0x8000, "add"), (0x10, "menu"), (0x100, "tab"), (0x200, "tab")] {
                 if pressed & mask != 0 { command = name; break }
@@ -4046,57 +4049,7 @@ struct LibraryDetail: View {
         // A Steam game starts through Madeira Dock (ContentView.launchLibraryEntry)
         // once its files are complete and Dock can sign in; "The game" once its
         // program is chosen (no client or sign-in involved).
-        // A GOG game starts once its files are complete (GOGLibrary).
-        if let product = entry.gogProductID {
-            if GOGLibrary.shared.downloads[product] != nil {
-                error = L("This game's download has not finished. Resume it and wait for it to complete before playing."); return
-            }
-            if GOGLibrary.shared.installed[product] == nil {
-                error = L("This GOG game is no longer installed. Install it again from the GOG section."); return
-            }
-        }
-        // An itch.io game starts once its files are complete (ItchLibrary).
-        if let game = entry.itchGameID {
-            if ItchLibrary.shared.downloads[game] != nil {
-                error = L("This game's download has not finished. Resume it and wait for it to complete before playing."); return
-            }
-            if ItchLibrary.shared.installed[game] == nil {
-                error = L("This itch.io game is no longer installed. Install it again from the itch.io section."); return
-            }
-        }
-        // An EA game starts once its files are complete and the account is signed in
-        // (EALibrary.prepareLaunch gets its licence and the EA app's environment).
-        if let offer = entry.eaOfferID {
-            if EALibrary.shared.downloads[offer] != nil {
-                error = "This game's download has not finished. Resume it and wait for it to complete before playing."; return
-            }
-            if EALibrary.shared.installed[offer] == nil {
-                error = "This EA game is no longer installed. Install it again from the EA app section."; return
-            }
-            if !EALibrary.shared.signedIn {
-                error = "Sign in to EA in Settings › EA app first. An EA game needs the sign-in to get its licence and start."; return
-            }
-        }
-        // An Epic game starts once its files are complete (EpicLibrary).
-        if let app = entry.epicAppName {
-            if EpicLibrary.shared.downloads[app] != nil {
-                error = L("This game's download has not finished. Resume it and wait for it to complete before playing."); return
-            }
-            if EpicLibrary.shared.installed[app] == nil {
-                error = L("Epic Games no longer lists this game as installed. Install it again from the Epic Games section."); return
-            }
-        }
-        if let appID = entry.steamAppID {
-            if SteamOwnedLibrary.shared.downloads[appID] != nil {
-                error = L("This game's update has not finished. Resume it and wait for it to complete before playing."); return
-            }
-            let installed = SteamGamesModel.shared.games.first { $0.id == appID }?.installed ?? false
-            if entry.startsSteamGameDirectly {
-                if let blocker = SteamDirectStart.blocker(installed: installed, program: entry.steamProgram) { error = blocker; return }
-            } else if let blocker = SteamGamesRules.blocker(installed: installed, client: MadeiraDock.clientInstalled, signedIn: SteamSignIn.isSignedIn) {
-                error = blocker; return
-            }
-        }
+        if let blocker = LibraryLaunchGate.blocker(for: entry) { error = blocker; return }
         leaving = true
         let steamCover = entry.coverFile == nil ? entry.steamAppID : nil
         LaunchCurtain.shared.begin(from: playFrame, appID: steamCover, artwork: steamCover.flatMap { id in
@@ -4654,6 +4607,66 @@ struct LibraryDetail: View {
             }
             if command == "accept", path.isEmpty { start() }
         }
+    }
+}
+
+/// What stops a library game from starting now (a download in progress, a store that no
+/// longer lists it, a sign-in it needs), as the message to show; nil when it can start.
+/// Game details' Play and the couch interface's Play both ask it (CouchGame.swift).
+enum LibraryLaunchGate {
+    @MainActor static func blocker(for entry: LibraryEntry) -> String? {
+        // A GOG game starts once its files are complete (GOGLibrary).
+        if let product = entry.gogProductID {
+            if GOGLibrary.shared.downloads[product] != nil {
+                return L("This game's download has not finished. Resume it and wait for it to complete before playing.")
+            }
+            if GOGLibrary.shared.installed[product] == nil {
+                return L("This GOG game is no longer installed. Install it again from the GOG section.")
+            }
+        }
+        // An itch.io game starts once its files are complete (ItchLibrary).
+        if let game = entry.itchGameID {
+            if ItchLibrary.shared.downloads[game] != nil {
+                return L("This game's download has not finished. Resume it and wait for it to complete before playing.")
+            }
+            if ItchLibrary.shared.installed[game] == nil {
+                return L("This itch.io game is no longer installed. Install it again from the itch.io section.")
+            }
+        }
+        // An EA game starts once its files are complete and the account is signed in
+        // (EALibrary.prepareLaunch gets its licence and the EA app's environment).
+        if let offer = entry.eaOfferID {
+            if EALibrary.shared.downloads[offer] != nil {
+                return "This game's download has not finished. Resume it and wait for it to complete before playing."
+            }
+            if EALibrary.shared.installed[offer] == nil {
+                return "This EA game is no longer installed. Install it again from the EA app section."
+            }
+            if !EALibrary.shared.signedIn {
+                return "Sign in to EA in Settings › EA app first. An EA game needs the sign-in to get its licence and start."
+            }
+        }
+        // An Epic game starts once its files are complete (EpicLibrary).
+        if let app = entry.epicAppName {
+            if EpicLibrary.shared.downloads[app] != nil {
+                return L("This game's download has not finished. Resume it and wait for it to complete before playing.")
+            }
+            if EpicLibrary.shared.installed[app] == nil {
+                return L("Epic Games no longer lists this game as installed. Install it again from the Epic Games section.")
+            }
+        }
+        if let appID = entry.steamAppID {
+            if SteamOwnedLibrary.shared.downloads[appID] != nil {
+                return L("This game's update has not finished. Resume it and wait for it to complete before playing.")
+            }
+            let installed = SteamGamesModel.shared.games.first { $0.id == appID }?.installed ?? false
+            if entry.startsSteamGameDirectly {
+                if let blocker = SteamDirectStart.blocker(installed: installed, program: entry.steamProgram) { return blocker }
+            } else if let blocker = SteamGamesRules.blocker(installed: installed, client: MadeiraDock.clientInstalled, signedIn: SteamSignIn.isSignedIn) {
+                return blocker
+            }
+        }
+        return nil
     }
 }
 
@@ -5630,6 +5643,7 @@ struct LibraryHUD: View {
     /// The Session menu's Controller binds page (keyboard-and-mouse mode).
     @State private var bindsPage = false
     @State private var assistPage = false
+    @AppStorage(CouchUI.key) private var couchUI: Bool = CouchUI.isOn
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         GeometryReader { geo in
@@ -5654,7 +5668,10 @@ struct LibraryHUD: View {
                 if model.liveLogs && !model.startingScreen { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, Self.topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
                 if !model.sessionMessage.isEmpty && !model.startingScreen { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
                 if !model.startingScreen { LibraryFloatingItem(isMenu: true, viewport: geo.size, insets: geo.safeAreaInsets) }
-                if model.menu {
+                if model.menu && couchUI && !bindsPage && !assistPage {
+                    // The couch interface's panel (CouchQuickMenu.swift) in the Session menu's place.
+                    CouchQuickMenu().transition(.opacity)
+                } else if model.menu {
                     Color.black.opacity(SessionMenuBackground.blur ? 0.3 : 0.5).ignoresSafeArea().onTapGesture { model.menu = false }.transition(.opacity)
                     (bindsPage ? AnyView(bindsMenu) : assistPage ? AnyView(assistMenu) : AnyView(menu))
                         .frame(width: min(460, geo.size.width - 32), height: min(650, geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom - 24))
