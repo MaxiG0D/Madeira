@@ -230,6 +230,7 @@ final class JITCoordinator: ObservableObject {
             self?.enableResolved { result in
                 // Nothing will hold the network open now: put back what the shortcut changed.
                 if restoreOnFailure, case .failure = result {
+                    JITBuiltInVPN.shared.stopIfStartedByUs()
                     JITNetworkShortcut.shared.restoreIfNeeded {}
                 }
                 completion(result)
@@ -240,17 +241,17 @@ final class JITCoordinator: ObservableObject {
             // whatever it changed before it stopped.
             self?.status = nil
             self?.error = message
+            JITBuiltInVPN.shared.stopIfStartedByUs()
             JITNetworkShortcut.shared.restoreIfNeeded {}
             completion(.failure(NSError(domain: "MadeiraJIT", code: 14,
                                         userInfo: [NSLocalizedDescriptionKey: message])))
         })
     }
 
-    /// LocalDevVPN's loopback first (milliseconds when it already works). When it does
-    /// not answer and the Madeira JIT shortcut is on, the shortcut turns Cellular Data
-    /// off without Wi-Fi and connects LocalDevVPN, and the loopback is checked again
-    /// while the VPN settles. Either way JIT is then attempted, so a failure still gets
-    /// the usual explanation. `proceed`'s argument: the shortcut ran.
+    /// LocalDevVPN's loopback first (milliseconds when it already works). Otherwise, when
+    /// Madeira has its embedded packet tunnel (`JITBuiltInVPN`), starts that loopback
+    /// in-process with no Shortcuts/app switch; failing that, and when the Madeira JIT
+    /// shortcut is on, runs the shortcut. `proceed`'s argument: we started the VPN/shortcut.
     private func ensureLoopback(then proceed: @escaping (Bool) -> Void, stopped: @escaping (String) -> Void) {
         let vpnWasUp = LoopbackProbe.vpnInterfaceUp
         LoopbackProbe.check { [weak self] probe in
@@ -258,6 +259,27 @@ final class JITCoordinator: ObservableObject {
                                        probe.reachable ? "reachable" : "unreachable", probe.milliseconds,
                                        vpnWasUp ? 1 : 0, probe.detail))
             self?.loopbackAnswered = probe.reachable
+            if let self, !probe.reachable, JITBuiltInVPN.shared.availableAndEnabled {
+                status = L("Starting built-in VPN…")
+                JITBuiltInVPN.shared.start { [weak self] outcome in
+                    if case .failure(let err) = outcome {
+                        LogStore.shared.log("[jit-vpn] start failed: \(err.localizedDescription)", level: .error)
+                        stopped("Built-in JIT VPN could not start: \(err.localizedDescription)")
+                        return
+                    }
+                    self?.status = L("Waiting for built-in VPN…")
+                    let waitStart = CFAbsoluteTimeGetCurrent()
+                    LoopbackProbe.waitUntilReachable(within: 8) { [weak self] probe in
+                        LogStore.shared.log(String(format: "[jit-loopback] after built-in VPN: %@ after %.1f s (vpn-interface=%d, %@)",
+                                                   probe.reachable ? "reachable" : "unreachable",
+                                                   CFAbsoluteTimeGetCurrent() - waitStart,
+                                                   LoopbackProbe.vpnInterfaceUp ? 1 : 0, probe.detail))
+                        self?.loopbackAnswered = probe.reachable
+                        proceed(true)
+                    }
+                }
+                return
+            }
             guard let self, !probe.reachable, JITNetworkShortcut.shared.enabled else { proceed(false); return }
             status = "Running the \(JITNetworkShortcut.name) shortcut…"
             JITNetworkShortcut.shared.start { [weak self] outcome in
@@ -378,18 +400,36 @@ final class JITCoordinator: ObservableObject {
         busy = true
         error = nil
         connectionProblem = nil
-        status = L("Checking LocalDevVPN and the Developer Disk Image…")
-        MadeiraBuiltInJIT.send(.prepare(pairingData: pairing)) { [weak self] result in
+        let sendPrepare = { [weak self] in
             guard let self else { return }
-            busy = false
-            switch result {
-            case .success(let response):
-                txmPresent = response.txmPresent
-                status = response.success ? response.message : nil
-                error = response.success ? nil : helperFailure(response.message)
-            case .failure(let failure):
-                error = failure.localizedDescription
+            self.status = L("Checking the loopback and Developer Disk Image…")
+            MadeiraBuiltInJIT.send(.prepare(pairingData: pairing)) { [weak self] result in
+                JITBuiltInVPN.shared.stopIfStartedByUs()
+                guard let self else { return }
+                busy = false
+                switch result {
+                case .success(let response):
+                    txmPresent = response.txmPresent
+                    status = response.success ? response.message : nil
+                    error = response.success ? nil : helperFailure(response.message)
+                case .failure(let failure):
+                    error = failure.localizedDescription
+                }
             }
+        }
+        if JITBuiltInVPN.shared.availableAndEnabled && !LoopbackProbe.vpnInterfaceUp {
+            status = L("Starting built-in VPN…")
+            JITBuiltInVPN.shared.start { [weak self] outcome in
+                if case .failure(let err) = outcome {
+                    self?.busy = false
+                    self?.status = nil
+                    self?.error = "Built-in JIT VPN could not start: \(err.localizedDescription)"
+                    return
+                }
+                LoopbackProbe.waitUntilReachable(within: 8) { _ in sendPrepare() }
+            }
+        } else {
+            sendPrepare()
         }
     }
 
@@ -537,12 +577,19 @@ struct JITSettingsSection: View {
     @ObservedObject private var coordinator = JITCoordinator.shared
     @ObservedObject private var onboarding = OnboardingModel.shared
     @ObservedObject private var shortcut = JITNetworkShortcut.shared
+    @ObservedObject private var builtInVPN = JITBuiltInVPN.shared
 
     var body: some View {
         Section {
             Picker("JIT method", selection: $coordinator.method) {
                 ForEach(JITMethod.allCases) { method in
                     Text(method.title).tag(method)
+                }
+            }
+            if JITBuiltInVPN.isSupported {
+                Toggle("Built-in JIT VPN", isOn: $builtInVPN.enabled)
+                if builtInVPN.enabled {
+                    Toggle("Enable JIT automatically on launch", isOn: $builtInVPN.autoEnableOnLaunch)
                 }
             }
             Button {
@@ -576,7 +623,9 @@ struct JITSettingsSection: View {
         } header: {
             Text("JIT")
         } footer: {
-            Text("When LocalDevVPN can't reach this device, Enable JIT runs your \(JITNetworkShortcut.name) shortcut: it turns Cellular Data off when there's no Wi-Fi and connects LocalDevVPN, then puts both back once the game has started. Each run opens Shortcuts for a moment.")
+            Text(JITBuiltInVPN.isSupported
+                 ? "Madeira's embedded loopback VPN brings itself up while attaching JIT and disconnects automatically afterward—no LocalDevVPN or Shortcuts app needed."
+                 : "When LocalDevVPN can't reach this device, Enable JIT runs your \(JITNetworkShortcut.name) shortcut: it turns Cellular Data off when there's no Wi-Fi and connects LocalDevVPN, then puts both back once the game has started. Each run opens Shortcuts for a moment.")
         }
     }
 }
@@ -612,6 +661,10 @@ struct JITSetupView: View {
                                    value: StikJITHelper.isAvailable ? L("Installed") : L("Not detected"))
                     LabeledContent("Built-in helper",
                                    value: MadeiraBuiltInJIT.isAvailable ? "Available" : "Unavailable")
+                    if JITBuiltInVPN.isSupported {
+                        LabeledContent("Built-in VPN",
+                                       value: JITBuiltInVPN.shared.enabled ? "Enabled" : "Off")
+                    }
                 } header: {
                     Text("JIT method")
                 } footer: {

@@ -73,6 +73,15 @@ OVERLAY = {
                 "kind": "bool", "default": "0", "sources": ["app/Madeira/BackgroundRun.swift"],
                 "note": "Off by default: while a game keeps running in the background its sound is muted, and other "
                         "apps' audio plays normally. 1: you keep hearing the game. A game's own config can set it."},
+    "env.MADEIRA_BUILTIN_VPN": {"category": "App & front end", "title": "Built-in loopback VPN for JIT",
+                "kind": "bool", "default": "1", "sources": ["app/Madeira/JITBuiltInVPN.swift"],
+                "note": "On by default when Madeira is signed with Network Extension (packet-tunnel-provider) and "
+                        "MadeiraVPNTunnel.appex: starts an in-app 10.7.0.1/32 loopback tunnel while attaching JIT and "
+                        "stops it after detach, with no LocalDevVPN or Shortcuts switch. 0 falls back to LocalDevVPN."},
+    "env.MADEIRA_AUTO_JIT": {"category": "App & front end", "title": "Enable JIT automatically on launch",
+                "kind": "bool", "default": "1", "sources": ["app/Madeira/JITBuiltInVPN.swift"],
+                "note": "On by default when Madeira's built-in JIT VPN is active and this device is paired: attaches "
+                        "JIT quietly on launch so Play starts at once. 0 waits until Enable JIT or Play is tapped."},
     "env.MADEIRA_PASTE_INTERVAL_MS": {"category": "Windows, display & input", "title": "Clipboard typing interval (ms)",
                 "kind": "int", "default": "10",
                 "note": "Default 10 ms between pasted characters. Range 1-100 ms; use a longer interval for games "

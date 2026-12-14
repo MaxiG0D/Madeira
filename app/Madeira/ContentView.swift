@@ -1289,6 +1289,8 @@ struct ContentView: View {
     @State private var jitStatus: JITStatus = .unknown
     /// Play without JIT: the start that waits for Enable JIT (jitReadyForLaunch).
     @State private var launchAfterJIT: (() -> Void)?
+    @State private var didAttemptAutoJIT = false
+    @State private var autoJITInFlight = false
     @State private var entitlements: EntitlementStatus?
     @State private var debuggerAttached = isDebuggerAttached()
     @ObservedObject private var input = InputSettings.shared
@@ -1393,6 +1395,7 @@ struct ContentView: View {
                 // madeira-bcd: the Dock's Reset sets the VC++ markers back to a new prefix's
                 // values, read from the bundled prefix template (DockReset.swift).
                 DockReset.baselineProvider = { DockReset.templateRegistry { madeira_extract_prefix_tgz($0, $1) } }
+                autoEnableJITIfReady()
             }
             .onReceive(NotificationCenter.default.publisher(for: SteamSignIn.didChange)) { _ in
                 if !SteamSignIn.isSignedIn { MadeiraDock.cleanup() }
@@ -1701,6 +1704,7 @@ struct ContentView: View {
         logStore.log("  allow-jit: \(ents.jitAllowed)", level: ents.jitAllowed ? .success : .error)
         logStore.log("  increased-memory-limit: \(ents.increasedMemory)", level: ents.increasedMemory ? .success : .debug)
         logStore.log("  extended-virtual-addressing: \(ents.extendedVA)", level: ents.extendedVA ? .success : .debug)
+        logStore.log("  built-in-vpn: \(ents.builtInVPN)", level: ents.builtInVPN ? .success : .debug)
         // The memory limit is the entitlement a session needs; the address map may
         // be the standard 63 GB one.
         if !ents.increasedMemory {
@@ -2427,10 +2431,13 @@ struct ContentView: View {
         jitCoordinator.enable { result in
             switch result {
             case .success:
+                autoJITInFlight = false
                 jitStatus = .available
                 logStore.log("JIT enabled! Debugger attached.", level: .success)
                 launchAfterJITEnded(started: true)
             case .failure(let failure):
+                let suppressAlert = autoJITInFlight && launchAfterJIT == nil
+                autoJITInFlight = false
                 launchAfterJITEnded(started: false)
                 if let coordinatorError = failure as? JITCoordinator.CoordinatorError,
                    case .setupRequired = coordinatorError {
@@ -2439,8 +2446,29 @@ struct ContentView: View {
                 }
                 jitStatus = .unavailable
                 logStore.log("Failed to enable JIT: \(failure.localizedDescription)", level: .error)
-                if library.enabled { library.error = failure.localizedDescription }
+                if library.enabled && !suppressAlert { library.error = failure.localizedDescription }
             }
+        }
+    }
+
+    /// When signed with an embedded loopback VPN (`MadeiraVPNTunnel`) and already
+    /// paired, enable JIT quietly in the background on launch so Play starts at once.
+    private func autoEnableJITIfReady() {
+        guard !didAttemptAutoJIT else { return }
+        didAttemptAutoJIT = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard JITBuiltInVPN.shared.shouldAutoEnableOnLaunch,
+                  SigningStatus.current.debuggable,
+                  !StikJITHelper.ready,
+                  jitStatus != .testing,
+                  jitCoordinator.resolvedMethod == .builtIn,
+                  JITPairingFileStore.isImported,
+                  !OnboardingModel.shared.presented,
+                  library.current == nil,
+                  wine_process_is_running() == 0 else { return }
+            logStore.log("[jit-auto] enabling JIT automatically on launch via built-in VPN")
+            autoJITInFlight = true
+            enableJIT()
         }
     }
 
@@ -3381,10 +3409,10 @@ struct ContentView: View {
 
             winios_phase("detach-done")
 
-            // The Madeira JIT shortcut turned Cellular Data off or connected LocalDevVPN
-            // for this JIT (JITNetwork.swift). The pool is mapped and the debugger is
-            // gone, so put them back now: running the shortcut leaves Madeira for a
-            // moment, which is safe only before Wine starts drawing.
+            // The built-in VPN or Madeira JIT shortcut turned Cellular Data off or connected
+            // a loopback tunnel for this JIT (JITBuiltInVPN.swift / JITNetwork.swift). The pool
+            // is mapped and the debugger is gone, so tear down or restore them before Wine starts.
+            JITBuiltInVPN.stopBlockingIfNeeded()
             JITNetworkShortcut.restoreBlocking()
 
             // Step 2: Start wineserver

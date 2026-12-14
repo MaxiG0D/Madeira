@@ -32,16 +32,30 @@ func checkAppEntitlement(_ ent: String) -> Bool {
     return false
 }
 
+func checkArrayEntitlement(_ ent: String, contains target: String) -> Bool {
+    guard let task = _SecTaskCreateFromSelf(nil) else { return false }
+    defer { Unmanaged<CFTypeRef>.fromOpaque(UnsafeRawPointer(task)).release() }
+
+    guard let value = _SecTaskCopyValueForEntitlement(task, ent as NSString, nil)?.takeRetainedValue() else {
+        return false
+    }
+
+    return (value as? [String])?.contains(target) == true
+}
+
 struct EntitlementStatus {
     let jitAllowed: Bool
     let increasedMemory: Bool
     let extendedVA: Bool
+    let builtInVPN: Bool
 
     static func check() -> EntitlementStatus {
         EntitlementStatus(
             jitAllowed: checkAppEntitlement("com.apple.security.cs.allow-jit"),
             increasedMemory: checkAppEntitlement("com.apple.developer.kernel.increased-memory-limit"),
-            extendedVA: checkAppEntitlement("com.apple.developer.kernel.extended-virtual-addressing")
+            extendedVA: checkAppEntitlement("com.apple.developer.kernel.extended-virtual-addressing"),
+            builtInVPN: checkArrayEntitlement("com.apple.developer.networking.networkextension",
+                                              contains: "packet-tunnel-provider")
         )
     }
 }
@@ -155,7 +169,8 @@ enum DeviceDiagnostics {
             + " ram=\(process.physicalMemory >> 20)MB available=\(jit_available_memory() >> 20)MB cores=\(process.activeProcessorCount)")
         let entitlements = EntitlementStatus.check()
         log.log("[device] \(addressMap()) increased-memory=\(entitlements.increasedMemory ? 1 : 0)"
-            + " extended-va=\(entitlements.extendedVA ? 1 : 0)")
+            + " extended-va=\(entitlements.extendedVA ? 1 : 0)"
+            + " built-in-vpn=\(entitlements.builtInVPN ? 1 : 0)")
         log.log("[device] signing: \(signing()) \(profile())")
         if !SigningStatus.current.debuggable {
             log.log("[device] this copy is signed without get-task-allow: no debugger can attach to it, so JIT cannot be "

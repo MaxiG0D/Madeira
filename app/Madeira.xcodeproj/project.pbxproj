@@ -230,6 +230,9 @@
 		33A1199863C98CF2679931F9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D1BE8A3B1F0B4C1A8E2D9F0 /* Foundation.framework */; };
 		A1005C0F /* SteamWorkshopFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0F /* SteamWorkshopFiles.swift */; };
 		A1005C0E /* SteamWorkshop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0E /* SteamWorkshop.swift */; };
+		D1007701 /* JITBuiltInVPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2007701 /* JITBuiltInVPN.swift */; };
+		D1007702 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2007702 /* PacketTunnelProvider.swift */; };
+		D1007703 /* MadeiraVPNTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D2007705 /* MadeiraVPNTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -246,6 +249,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 0EE299295F380151C9B3BFFA;
 			remoteInfo = MadeiraMemoryHost;
+		};
+		D3007701 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A6000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D5007701;
+			remoteInfo = MadeiraVPNTunnel;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -278,6 +288,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				1686FBF2209ABE0E71A12807 /* MadeiraMemoryHost.appex in Embed Foundation Extensions */,
+				D1007703 /* MadeiraVPNTunnel.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -530,6 +541,11 @@
 		6D1BE8A3B1F0B4C1A8E2D9F0 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		A2005C0F /* SteamWorkshopFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshopFiles.swift; sourceTree = "<group>"; };
 		A2005C0E /* SteamWorkshop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshop.swift; sourceTree = "<group>"; };
+		D2007701 /* JITBuiltInVPN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JITBuiltInVPN.swift; sourceTree = "<group>"; };
+		D2007702 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		D2007703 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		D2007704 /* VPNTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VPNTunnel.entitlements; sourceTree = "<group>"; };
+		D2007705 /* MadeiraVPNTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MadeiraVPNTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -592,6 +608,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D3007704 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -601,6 +624,7 @@
 				ED6FF0EF22443DC0F369BE29 /* MadeiraMemoryHost */,
 				A4000002 /* Madeira */,
 				B4000001 /* MadeiraJITHelper */,
+				D4007701 /* MadeiraVPNTunnel */,
 				A4000004 /* Libraries */,
 				A4000003 /* Products */,
 			);
@@ -806,6 +830,7 @@
 				A2000248 /* PadOutput.h */,
 				A2000034 /* wine_stubs.c */,
 				A2000006 /* Madeira-Bridging-Header.h */,
+				D2007701 /* JITBuiltInVPN.swift */,
 				A2000007 /* Madeira.entitlements */,
 				A2000008 /* Info.plist */,
 			);
@@ -818,6 +843,7 @@
 				D80FB04E72418784BED70CF4 /* MadeiraMemoryHost.appex */,
 				A2000009 /* Madeira.app */,
 				B2000022 /* MadeiraJITHelper.appex */,
+				D2007705 /* MadeiraVPNTunnel.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -886,6 +912,16 @@
 			path = MadeiraMemoryHost;
 			sourceTree = "<group>";
 		};
+		D4007701 /* MadeiraVPNTunnel */ = {
+			isa = PBXGroup;
+			children = (
+				D2007702 /* PacketTunnelProvider.swift */,
+				D2007703 /* Info.plist */,
+				D2007704 /* VPNTunnel.entitlements */,
+			);
+			path = MadeiraVPNTunnel;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -924,6 +960,7 @@
 			dependencies = (
 				EBD383F4060AA06F203FA32B /* PBXTargetDependency */,
 				B3000006 /* PBXTargetDependency */,
+				D3007702 /* PBXTargetDependency */,
 			);
 			name = Madeira;
 			productName = Madeira;
@@ -947,6 +984,23 @@
 			productReference = B2000022 /* MadeiraJITHelper.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		D5007701 /* MadeiraVPNTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D7007701 /* Build configuration list for PBXNativeTarget "MadeiraVPNTunnel" */;
+			buildPhases = (
+				D3007703 /* Sources */,
+				D3007704 /* Frameworks */,
+				D3007705 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MadeiraVPNTunnel;
+			productName = MadeiraVPNTunnel;
+			productReference = D2007705 /* MadeiraVPNTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -963,6 +1017,10 @@
 					B5000001 = {
 						CreatedOnToolsVersion = 27.0;
 						DevelopmentTeam = V8NU3FX3TL;
+						ProvisioningStyle = Automatic;
+					};
+					D5007701 = {
+						CreatedOnToolsVersion = 27.0;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -989,6 +1047,7 @@
 				A5000001 /* Madeira */,
 				0EE299295F380151C9B3BFFA /* MadeiraMemoryHost */,
 				B5000001 /* MadeiraJITHelper */,
+				D5007701 /* MadeiraVPNTunnel */,
 			);
 		};
 /* End PBXProject section */
@@ -1022,6 +1081,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A5811261BF76A95889DF2795 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D3007705 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -1243,6 +1309,7 @@
 				B1000040 /* JITPairing.swift in Sources */,
 				B1000060 /* SigningRefresh.swift in Sources */,
 				B1000061 /* AppleSignIn.swift in Sources */,
+				D1007701 /* JITBuiltInVPN.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1263,6 +1330,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D3007703 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D1007702 /* PacketTunnelProvider.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -1276,6 +1351,12 @@
 			name = MadeiraMemoryHost;
 			target = 0EE299295F380151C9B3BFFA /* MadeiraMemoryHost */;
 			targetProxy = DBC4FD56549A5B791A43BF65 /* PBXContainerItemProxy */;
+		};
+		D3007702 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = MadeiraVPNTunnel;
+			target = D5007701 /* MadeiraVPNTunnel */;
+			targetProxy = D3007701 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1557,6 +1638,49 @@
 			};
 			name = Release;
 		};
+		D8007701 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MadeiraVPNTunnel/VPNTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MadeiraVPNTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).VPNTunnel";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D8007702 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = MadeiraVPNTunnel/VPNTunnel.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MadeiraVPNTunnel/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.2.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(MADEIRA_BUNDLE_IDENTIFIER).VPNTunnel";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1592,6 +1716,15 @@
 			buildConfigurations = (
 				20DB4D976DC9DB0FDA8A45B1 /* Debug */,
 				C5C1E7F676D4547D9175288D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D7007701 /* Build configuration list for PBXNativeTarget "MadeiraVPNTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D8007701 /* Debug */,
+				D8007702 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
