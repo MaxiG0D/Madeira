@@ -78,7 +78,10 @@ struct CouchDownloads: View {
 
     private func hints(_ list: [Item]) -> [CouchHint] {
         guard !list.isEmpty else { return [] }
-        let running = focusedItem.flatMap { catalog.transfers[$0.id] }.map { $0.state == .active || $0.state == .queued } ?? true
+        var running = true
+        if let item = focusedItem, let transfer: CouchTransfer = catalog.transfers[item.id] {
+            running = transfer.state == .active || transfer.state == .queued
+        }
         return [CouchHint(button: .a, title: running ? "Pause" : "Resume"),
                 CouchHint(button: .y, title: "Game")]
     }
