@@ -173,7 +173,13 @@ final class CouchCatalog: ObservableObject {
         }
         let recent = Array(list.filter { $0.installed && $0.lastPlayed != nil }.prefix(10))
         let fill = list.filter { $0.installed && $0.lastPlayed == nil }.prefix(max(0, 6 - recent.count))
-        if titles != list { titles = list }
+        if titles != list {
+            let installedCount = list.filter(\.installed).count
+            if list.count != titles.count || installedCount != titles.filter(\.installed).count {
+                LogStore.shared.log("[couch] catalog titles=\(list.count) installed=\(installedCount)")
+            }
+            titles = list
+        }
         let shelf = recent + fill
         if self.recent != shelf { self.recent = shelf }
         let moving = currentTransfers()
