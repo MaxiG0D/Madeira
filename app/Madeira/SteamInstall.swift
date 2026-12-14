@@ -128,6 +128,10 @@ enum SteamInstallFiles {
                 let mine = Set((state["SharedDepots"]?.fields ?? [:]).filter { $0.value.string == owner.string }.map { $0.key })
                 let held = Set((ownerState["InstalledDepots"]?.fields ?? [:]).keys)
                 guard dir.caseInsensitiveCompare(folderName) == .orderedSame || held.isSubset(of: mine) else { continue }
+                // Another installed game lends the same owner's depots (a demo and its full
+                // game share 228980's redistributables): its record stays, or Valve's client
+                // waits on the owner's install before that game starts (launch error 17).
+                guard !sharedByOthers(ownerID: ownerID, except: appID, steamApps: root) else { continue }
                 shared.append(ownerURL)
             }
         }
@@ -167,6 +171,18 @@ enum SteamInstallFiles {
         guard !cleaned.isEmpty, cleaned != ".", cleaned != "..", !cleaned.contains(":"),
               !cleaned.unicodeScalars.contains(where: { $0.value < 0x20 }) else { return "app" }
         return cleaned
+    }
+
+    /// Whether an install record other than `except`'s names `ownerID` among its SharedDepots.
+    private static func sharedByOthers(ownerID: Int, except appID: Int, steamApps: URL) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: steamApps.path)) ?? []
+        for name in names.prefix(4096) where name.hasPrefix("appmanifest_") && name.hasSuffix(".acf") {
+            guard let other = Int(name.dropFirst("appmanifest_".count).dropLast(".acf".count)),
+                  other != appID, other != ownerID,
+                  let state = record(appID: other, steamApps: steamApps) else { continue }
+            if (state["SharedDepots"]?.fields ?? [:]).values.contains(where: { $0.string == String(ownerID) }) { return true }
+        }
+        return false
     }
 
     /// The `AppState` block of `appmanifest_<appid>.acf` when the file is
