@@ -2812,6 +2812,15 @@ static void *wine_process_thread(void *arg) {
         unsetenv("MADEIRA_SRV_IDLE_US"); unsetenv("MADEIRA_SRV_LOG_ALL");
         g_madeira_srv_eco_follow = 0; g_madeira_srv_direct = 0;
         g_madeira_srv_idle_us = 0; g_madeira_srv_log_all = 0;
+        /* madeira-bcd Tier 1 & 2: framegen / present-fx / LSFG / pool / FEX per-launch switches */
+        unsetenv("MADEIRA_GAME_FOLDER"); unsetenv("BCD_GAME_FOLDER");
+        unsetenv("MADEIRA_PFX_UPSCALE"); unsetenv("MADEIRA_LSFG_CTL"); unsetenv("MADEIRA_LSFG_SHADERS");
+        unsetenv("MADEIRA_VT_INTERP"); unsetenv("MADEIRA_PRESENT_FX");
+        unsetenv("MADEIRA_FRAMEGEN_GATE"); unsetenv("MADEIRA_FRAMEGEN_GPU_GUARD"); unsetenv("MADEIRA_FRAMEGEN_STALL_MS");
+        unsetenv("MADEIRA_POOL_CODE_FOREGROUND"); unsetenv("MADEIRA_POOL_CARVE_MERGE");
+        unsetenv("MADEIRA_FEX_ARENA_REAP"); unsetenv("MADEIRA_AUX_IAT_HEAL_CHILD");
+        unsetenv("MADEIRA_USD_DIRECT"); unsetenv("MADEIRA_XATTR_ONE_LIST");
+        unsetenv("MADEIRA_FEX_SECTION_SKIP"); unsetenv("MADEIRA_FEX_CALLRET_LEAN");
 
         // Stop wineserver to prevent CPU spin (iOS kills for excessive CPU)
         dprintf(STDERR_FILENO, "[WineProc] stopping wineserver...\n");

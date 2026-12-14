@@ -111,3 +111,21 @@ int madeira_d3d12_canary_run_log(const char *fixture_dir, const char *dylib_path
  * what was applied, for the [hwinput] log. */
 void madeira_phone_pointer_setup(void);
 const char *madeira_phone_pointer_status(void);
+
+/* madeira-bcd Tier 2: live framegen, present-fx, LSFG pacing, and VT interpolation (libdxmt_combined.a) */
+int madeira_fgl_set(int on);
+void madeira_fgl_session_reset(void);
+void madeira_pfx_session_reset(void);
+int madeira_fgl_get(void);
+void madeira_fgl_set_measure(int on);
+void madeira_fgl_set_guard(int percent);
+int madeira_fgl_status(int *width, int *height, double *game_fps, double *generated_fps, double *gpu_busy);
+void madeira_lsfg_set_shown(int frames_per_game_frame);
+void madeira_pfx_set_screen(int a, int b);
+void madeira_pfx_set_upscale(int mode, int milli);
+int madeira_pfx_status(int *game_w, int *game_h, int *shown_w, int *shown_h, int *kind);
+int madeira_vti_set(int on);
+int madeira_vti_status(int *width, int *height, double *game_fps, double *generated_fps, double *pair_ms);
+int madeira_vti_why(char *out, int cap);
+void madeira_vti_session_ended(void);
+int madeira_vti_probe(char *out, int cap);

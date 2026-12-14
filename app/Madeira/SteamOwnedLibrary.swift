@@ -1471,6 +1471,25 @@ final class SteamOwnedLibrary: ObservableObject {
         pump()
     }
 
+    /// Queries Steam's live license list for whether the signed-in account owns `appID`.
+    func licenceNow(appID: UInt32) async throws -> Bool {
+        guard Self.enabled, signedIn else { throw SteamFileError.invalid("Sign in to Steam first.") }
+        guard !inSession else { throw SteamFileError.invalid("A game is running. Try again when it has ended.") }
+        fetcher.forgetOwnedApps()
+        return try await fetcher.ownedAppIDs().contains(appID)
+    }
+
+    /// Downloads `appID` with the signed-in account's own license into `steamApps` without creating a library entry.
+    func downloadForApp(appID: UInt32, steamApps: URL, progress: @escaping (SteamDownloadProgress) -> Void) async throws -> URL {
+        guard Self.enabled, signedIn else { throw SteamFileError.invalid("Sign in to Steam first.") }
+        guard !inSession else { throw SteamFileError.invalid("A game is running. Try again when it has ended.") }
+        guard active == nil else { throw SteamFileError.invalid("A game is downloading. Try again when it has finished or is paused.") }
+        guard let info = try await fetcher.fetchInstallInfo(appID: appID) else { throw SteamError.appInfoNotFound(appID) }
+        SteamLog.event("[steam-depot] app download for Lossless Scaling app=\(appID)")
+        return try await downloader.install(info, steamApps: steamApps,
+                                            ownedDepots: { [weak self] in try? await self?.fetcher.ownedDepotIDs() }, progress: progress)
+    }
+
     // MARK: Messages
 
     /// Short, credential-free reason for the log.

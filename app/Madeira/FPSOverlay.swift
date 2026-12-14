@@ -106,7 +106,8 @@ final class ProMotionIntent {
 
     /// Arms or releases the link for `mode` and publishes the rates to DXMT.
     static func apply(mode: Int32) {
-        let hz = maxHz(for: mode)
+        let hz = (FrameGenLiveEngine.needsTopRate || VTInterpEngine.needsTopRate || LosslessScalingEngine.needsTopRate)
+            ? panelMaxFPS : maxHz(for: mode)
         LogStore.shared.log("[promote] pacing mode \(mode): display intent \(hz) Hz (panel max \(panelMaxFPS), hold-maximum \(holdMaximum), floor \(panelFloor))")
         shared.setActive(hz > 0, maxHz: hz)
         madeira_set_display_max_fps(Int32(panelMaxFPS), Int32(hz))

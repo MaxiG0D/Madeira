@@ -39,11 +39,23 @@ OVERWRITE_PREFIXES = (
 
 REBUILT_ARM64EC_DLLS = (
     "xtajit64.dll",
+    "kernelbase.dll",
     "d3d9.dll",
     "d3d10core.dll",
     "d3d11.dll",
     "dxgi.dll",
     "nvapi64.dll",
+    "winemetal.dll",
+    "madeira_d3d12.dll",
+    "d3d12.dll",
+    "d3d12core.dll",
+)
+
+REBUILT_AARCH64_DLLS = (
+    "xtajit.dll",
+    "kernelbase.dll",
+    "d3d11.dll",
+    "dxgi.dll",
     "winemetal.dll",
 )
 
@@ -128,16 +140,23 @@ def overlay_base_runtime(app: Path, base_ipa: Path) -> int:
 
 
 def overlay_rebuilt_dlls(app: Path) -> int:
-    src_dir = ROOT / "app/Madeira/arm64ec-windows"
-    for name in REBUILT_ARM64EC_DLLS:
-        src = src_dir / name
-        if not src.is_file():
-            raise FileNotFoundError(f"Missing locally rebuilt ARM64EC DLL: {src}")
-        dst = app / "arm64ec-windows" / name
-        if dst.is_symlink():
-            dst.unlink()
-        shutil.copy2(src, dst)
-    return len(REBUILT_ARM64EC_DLLS)
+    count = 0
+    for arch, names in (
+        ("arm64ec-windows", REBUILT_ARM64EC_DLLS),
+        ("aarch64-windows", REBUILT_AARCH64_DLLS),
+    ):
+        src_dir = ROOT / "app/Madeira" / arch
+        for name in names:
+            src = src_dir / name
+            if not src.is_file():
+                raise FileNotFoundError(f"Missing locally rebuilt {arch} DLL: {src}")
+            dst = app / arch / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_symlink():
+                dst.unlink()
+            shutil.copy2(src, dst)
+            count += 1
+    return count
 
 
 def sign_bundle_adhoc(app: Path) -> None:

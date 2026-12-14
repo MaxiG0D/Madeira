@@ -17,6 +17,9 @@ thunks as the loader leaves them (ml943). Checks:
     IAT value that does not decode to the faulting pc, a call that is not a
     BL, a redirect target other than the process's own copy: nothing written;
   - MADEIRA_AUX_IAT_HEAL=0 writes nothing;
+  - build 665: a child process (its own kernel32 copy, no owner, mapped by it alone; its own ntdll copy) heals to
+    its own ntdll copy; never to another process's copy, not with MADEIRA_AUX_IAT_HEAL_CHILD=0 and not with
+    MADEIRA_IMAGE_RELOAD=0;
 and textually that the exec-fault handler calls it with lr and the faulting
 thread's PEB before it redirects pc.
 Needs python3 and a C compiler (CC, default cc).
@@ -88,6 +91,28 @@ static struct ios_jit_mapping ios_jit_mappings[8];
 static int ios_jit_mapping_count;
 static void *ios_jit_rx_base_global, *ios_jit_rw_base_global;
 static size_t ios_jit_pool_size_global;
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <fcntl.h>
+static int ios_safe_read64( uint64_t addr, uint64_t *out )
+{
+    mach_vm_size_t got = 0;
+    if (addr < 0x1000 || (addr & 7)) return -1;
+    return mach_vm_read_overwrite( mach_task_self(), addr, 8, (mach_vm_address_t)(uintptr_t)out, &got ) == KERN_SUCCESS && got == 8 ? 0 : -1;
+}
+static int memfd_create( const char *name, unsigned flags )
+{
+    FILE *f = tmpfile();
+    (void)name; (void)flags;
+    return f ? dup( fileno( f ) ) : -1;
+}
+#undef PE_K32
+#undef PE_NTD
+static uintptr_t pe_k32_addr, pe_ntd_addr;
+#define PE_K32 pe_k32_addr
+#define PE_NTD pe_ntd_addr
+#else
 #include <sys/uio.h>
 /* fault-safe like the production mach_vm_read_overwrite reader */
 static int ios_safe_read64( uint64_t addr, uint64_t *out )
@@ -96,7 +121,10 @@ static int ios_safe_read64( uint64_t addr, uint64_t *out )
     if (addr < 0x1000 || (addr & 7)) return -1;
     return process_vm_readv( getpid(), &l, 1, &r, 1, 0 ) == 8 ? 0 : -1;
 }
+#endif
 ''' + translate + heal + r'''
+static int reload_mode = 1;
+static int ios_image_reload_mode( void ) { return reload_mode; }
 #define POOL_SIZE 0x400000ul
 static unsigned char *rx_view, *rw_view;
 #define K32_COPY ((uintptr_t)rx_view + 0x10000)
@@ -133,6 +161,18 @@ int main( int argc, char **argv )
     unsigned char *k32 = malloc( K32_SIZE ), *ntd = malloc( NTD_SIZE );
     FILE *f;
     int fd = memfd_create( "pool", 0 );
+#ifdef __APPLE__
+    unsigned char *pe_res = mmap( NULL, K32_SIZE_ALIGNED + NTD_SIZE_ALIGNED * 6, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0 );
+    if (pe_res == MAP_FAILED) return 2;
+    pe_k32_addr = (uintptr_t)pe_res;
+    pe_ntd_addr = (uintptr_t)pe_res + K32_SIZE_ALIGNED;
+    if (mprotect( (void *)PE_K32, K32_SIZE_ALIGNED, PROT_READ | PROT_WRITE )) return 2;
+    if (mprotect( (void *)PE_NTD, NTD_SIZE_ALIGNED, PROT_READ | PROT_WRITE )) return 2;
+#else
+    /* the PE "mappings": the same bytes at the PE addresses the fixture uses */
+    if (mmap( (void *)PE_K32, K32_SIZE_ALIGNED, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0 ) != (void *)PE_K32) return 2;
+    if (mmap( (void *)PE_NTD, NTD_SIZE_ALIGNED, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0 ) != (void *)PE_NTD) return 2;
+#endif
     uintptr_t qpc = PE_NTD + 0x71aac, qpf = PE_NTD + 0x71d04;
     if (fd < 0 || ftruncate( fd, POOL_SIZE )) return 2;
     rw_view = mmap( NULL, POOL_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0 );
@@ -141,17 +181,29 @@ int main( int argc, char **argv )
     ios_jit_rx_base_global = rx_view; ios_jit_rw_base_global = rw_view; ios_jit_pool_size_global = POOL_SIZE;
     f = fopen( argv[1], "rb" ); if (!f || fread( k32, 1, K32_SIZE, f ) != K32_SIZE) return 2; fclose( f );
     f = fopen( argv[2], "rb" ); if (!f || fread( ntd, 1, NTD_SIZE, f ) != NTD_SIZE) return 2; fclose( f );
-    /* the PE "mappings": the same bytes at the PE addresses the fixture uses */
-    if (mmap( (void *)PE_K32, K32_SIZE_ALIGNED, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0 ) != (void *)PE_K32) return 2;
-    if (mmap( (void *)PE_NTD, NTD_SIZE_ALIGNED, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0 ) != (void *)PE_NTD) return 2;
     memcpy( (void *)PE_K32, k32, K32_SIZE ); memcpy( (void *)PE_NTD, ntd, NTD_SIZE );
 
-    if (argc > 3)   /* MADEIRA_AUX_IAT_HEAL=0 run */
+    if (argc > 3 && !strcmp( argv[3], "off" ))   /* MADEIRA_AUX_IAT_HEAL=0 run */
     {
         reset( k32, ntd, 0 );
         CHECK( !ios_jit_heal_aux_iat( qpc, K32_COPY + 0x25750, PEB_A, NTD_COPY + 0x71aac ) );
         CHECK( rd64( K32_COPY + 0x6d0e0 ) == K32_COPY + 0x2b300 );
         if (!fails) puts( "PASS: MADEIRA_AUX_IAT_HEAL=0 leaves the slot" );
+        return fails != 0;
+    }
+    if (argc > 3 && !strcmp( argv[3], "nochild" ))   /* MADEIRA_AUX_IAT_HEAL_CHILD=0 run */
+    {
+        memcpy( rw_view + (NTD_COPY + NTD_SIZE_ALIGNED - (uintptr_t)rx_view), ntd, NTD_SIZE );
+        reset( k32, ntd, 1 );
+        ios_jit_mappings[1].map_peb = PEB_B;
+        ios_jit_mappings[2] = ios_jit_mappings[1];
+        ios_jit_mappings[2].owner_peb = PEB_A;
+        ios_jit_mappings[2].map_peb = PEB_A;
+        ios_jit_mappings[2].jit_base = (void *)(NTD_COPY + NTD_SIZE_ALIGNED);
+        ios_jit_mapping_count = 3;
+        CHECK( !ios_jit_heal_aux_iat( qpc, K32_COPY + 0x25750, PEB_A, NTD_COPY + NTD_SIZE_ALIGNED + 0x71aac ) );
+        CHECK( rd64( K32_COPY + 0x6d0e0 ) == K32_COPY + 0x2b300 );
+        if (!fails) puts( "PASS: MADEIRA_AUX_IAT_HEAL_CHILD=0 keeps child slots unhealed" );
         return fails != 0;
     }
 
@@ -207,6 +259,28 @@ int main( int argc, char **argv )
     }
     reset( k32, ntd, 1 );                                                                   /* lr outside the pool */
     CHECK( !ios_jit_heal_aux_iat( qpc, PE_K32 + 0x25750, PEB_A, NTD_COPY + 0x71aac ) );
+    /* build 665: a child process. Its kernel32 copy has no owner and is mapped by it alone (map_peb = PEB_A);
+     * ntdll has the parent's shared copy and the child's own (owner PEB_A). */
+    #define CHILD_NTD (NTD_COPY + NTD_SIZE_ALIGNED)
+    #define CHILD_SETUP() do { reset( k32, ntd, 1 ); ios_jit_mappings[1].map_peb = PEB_B; \
+        memcpy( rw_view + (CHILD_NTD - (uintptr_t)rx_view), ntd, NTD_SIZE ); \
+        ios_jit_mappings[2] = ios_jit_mappings[1]; ios_jit_mappings[2].owner_peb = PEB_A; ios_jit_mappings[2].map_peb = PEB_A; \
+        ios_jit_mappings[2].jit_base = (void *)CHILD_NTD; ios_jit_mapping_count = 3; } while (0)
+    CHILD_SETUP();
+    CHECK( (uintptr_t)ios_jit_translate_addr_for_owner( (void *)qpc, PEB_A ) == CHILD_NTD + 0x71aac );
+    CHECK( ios_jit_heal_aux_iat( qpc, K32_COPY + 0x25750, PEB_A, CHILD_NTD + 0x71aac ) == 1 );
+    CHECK( rd64( K32_COPY + 0x6d0e0 ) == CHILD_NTD + 0x71aac );
+    CHILD_SETUP();                                                                          /* only another process's ntdll copy */
+    ios_jit_mappings[1] = ios_jit_mappings[2]; ios_jit_mappings[1].owner_peb = PEB_B; ios_jit_mappings[1].map_peb = PEB_B;
+    ios_jit_mapping_count = 2;
+    CHECK( !ios_jit_heal_aux_iat( qpc, K32_COPY + 0x25750, PEB_A, CHILD_NTD + 0x71aac ) );
+    CHECK( rd64( K32_COPY + 0x6d0e0 ) == K32_COPY + 0x2b300 );
+    CHILD_SETUP(); reload_mode = 0;                                                         /* MADEIRA_IMAGE_RELOAD=0 */
+    CHECK( !ios_jit_heal_aux_iat( qpc, K32_COPY + 0x25750, PEB_A, CHILD_NTD + 0x71aac ) );
+    CHECK( rd64( K32_COPY + 0x6d0e0 ) == K32_COPY + 0x2b300 );
+    reload_mode = 2;
+    CHECK( ios_jit_heal_aux_iat( qpc, K32_COPY + 0x25750, PEB_A, CHILD_NTD + 0x71aac ) == 1 );
+    reload_mode = 1;
     if (!fails) puts( "PASS: timeGetTime's QPC/QPF stubs healed to the process's ntdll copy through the RW view; "
                       "shared or foreign copies, other targets, other slot values and non-BL calls left alone" );
     return fails != 0;
@@ -242,6 +316,10 @@ with tempfile.TemporaryDirectory() as tmp:
     out = subprocess.run([str(exe), str(tmp / 'k32.img'), str(tmp / 'ntd.img'), 'off'], capture_output=True, text=True, env=env)
     print(out.stdout.strip()); print(out.stderr.strip()) if out.returncode else None
     assert out.returncode == 0, 'switch-off run failed'
+    env_nochild = dict(os.environ, MADEIRA_AUX_IAT_HEAL_CHILD='0')
+    out = subprocess.run([str(exe), str(tmp / 'k32.img'), str(tmp / 'ntd.img'), 'nochild'], capture_output=True, text=True, env=env_nochild)
+    print(out.stdout.strip()); print(out.stderr.strip()) if out.returncode else None
+    assert out.returncode == 0, 'child-switch-off run failed'
 
 block = signal[signal.index('/* madeira-bcd: an EC import stub that reached this'):]
 block = block[:block.index('handled = 1;')]

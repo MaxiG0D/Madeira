@@ -317,3 +317,32 @@ build to `app/Madeira/legal/LICENSE-MoltenVK.txt`. The integration and Wine Unix
 adapters retain their LGPL-2.1-or-later source notices. No third-party runtime
 binary is added to this repository. Build and validation limits are documented
 in `build/vulkan-ios/README.md`.
+
+## BCD (`thebcd69/bcd-games`), Porthole, and `lsfg-vk` 1.0.0 ports
+
+This fork incorporates engine, runtime, Direct3D 12, and frame-generation
+improvements ported from **BCD** (`https://github.com/thebcd69/bcd-games`,
+**GPL-3.0-only** under `LICENSE-BCD.md` with the Madeira Converter Exception for
+BCD-authored material; BCD's Wine changes remain **LGPL-2.1-or-later**):
+
+- FEX-Emu patches (`build/fex-patches/0003`–`0005`), DXMT/winemetal patches
+  (`build/dxmt-patches/0003`–`0009`), Wine/wineserver/`ntdll-unix` runtime
+  optimizations (`ios_send_port`, `MADEIRA_XATTR_ONE_LIST`, `yield-mode`,
+  `MADEIRA_USD_DIRECT`, `MADEIRA_AUX_IAT_HEAL_CHILD`, `MADEIRA_POOL_CODE_FOREGROUND`,
+  `MADEIRA_POOL_CARVE_MERGE`, `MADEIRA_FEX_ARENA_REAP`), `madeira-d3d12` Tier 2
+  switches, and live MetalFX / VideoToolbox / Lossless Scaling engine wiring in
+  `app/Madeira/FrameGenLiveEngine.swift` and
+  `app/Madeira/LosslessScalingEngine.swift`.
+- **Porthole** (`https://github.com/tylerkaska112/Porthole`, commit `99ec315`,
+  **GPL-3.0-or-later** with the Madeira Converter Exception, Copyright 2026
+  The Porthole authors): `metalfx-upscale = fit` screen-fit factor calculation
+  and Lossless Scaling Steam licence receipt / in-memory PE `.rsrc` reader,
+  incorporated via BCD's modifications in `app/Madeira/FrameGenLiveEngine.swift`
+  and `app/Madeira/LosslessScalingEngine.swift`.
+- **`lsfg-vk` 1.0.0** (`https://github.com/PancakeTAS/lsfg-vk`, tag `v1.0.0`,
+  **MIT**, Copyright (c) 2025 lsfg-vk): the LSFG 3.1 compute pass layout and
+  shader resource ID list (`build/dxmt-patches/0008-dxmt-lsfg-d3d11-bridge.patch`
+  and `app/Madeira/LosslessScalingEngine.swift`). Full MIT license text in
+  `LICENSES/MIT-lsfg-vk.txt`. Nothing from `lsfg-vk` versions later than
+  `v1.0.0` is used.
+

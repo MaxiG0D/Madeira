@@ -82,6 +82,24 @@ class SteamLibraryFetcher {
         return depots
     }
 
+    private var ownedAppsCache: Set<UInt32>?
+    private var ownedAppsAccount: UInt64 = 0
+
+    /// Clears the cached owned App ID list so the next `ownedAppIDs()` re-queries Steam's license list.
+    func forgetOwnedApps() { ownedAppsCache = nil }
+
+    /// App IDs included in the account's current Steam licenses (cached per Steam ID until invalidated).
+    func ownedAppIDs() async throws -> Set<UInt32> {
+        try await session.ensureConnected()
+        if let cached = ownedAppsCache, ownedAppsAccount == session.steamID { return cached }
+        let packageIDs = try await fetchLicenseList()
+        let tokens = try await fetchPICSAccessTokens(packageIDs: packageIDs)
+        let apps = try await fetchAppIDsFromPackages(packageIDs: packageIDs, tokens: tokens)
+        ownedAppsCache = apps
+        ownedAppsAccount = session.steamID
+        return apps
+    }
+
     /// Fetches PICS info for a single app on demand: one token round trip and
     /// one product-info round trip, no license list. Connects the session if it
     /// sits idle-disconnected.

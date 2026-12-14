@@ -24,6 +24,7 @@
 #include <d3d12.h>
 #include <dxgi1_5.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,6 +351,9 @@ struct mad_copy {
     UINT64 len;
 };
 
+struct mad_smp_cache_ent;
+static SRWLOCK g_smp_cache_lock = SRWLOCK_INIT;   /* sampler-cache: guards every device's smp_cache and smp_cache_n */
+
 struct mad_device {
     ID3D12Device10Vtbl *vtbl;   /* ml877: full Device10 slot table, Device1..8 answered */
     LONG refs;
@@ -463,7 +467,7 @@ struct mad_device {
     struct mad_texheap { obj_handle_t heap; UINT64 size; struct mad_hblk { UINT64 off, size; } *fl; unsigned nfl, fl_cap; } *theaps;
     unsigned ntheaps, theaps_cap;
     struct mad_hret { unsigned heap; UINT64 off, size, serial; } *hret; unsigned nhret, hret_cap;
-    struct mad_mhret { obj_handle_t heap; UINT64 serial; void *mem; } *mhret; unsigned nmhret, mhret_cap;   /* ml1148: Metal heaps waiting for the GPU */
+    struct mad_mhret { obj_handle_t heap; UINT64 serial; void *mem; obj_handle_t obj; } *mhret; unsigned nmhret, mhret_cap;   /* ml1148: Metal heaps waiting for the GPU; obj: released textures (tex-defer) */
     struct { UINT32 value[4]; obj_handle_t buf; } fillpat[32]; unsigned nfillpat; SRWLOCK fillpat_lock;   /* ml1151: exact UAV clear patterns (a 16-byte period) */
     obj_handle_t k_lib, k_tind_pso, k_ring; UINT64 k_ring_pos; int k_state; SRWLOCK k_lock;   /* madeira-bcd: helper kernels (mad_kernels.metal) */
     obj_handle_t k_probe_pso; unsigned char *k_ring_cpu;   /* madeira-bcd: indirect-argument probes */
@@ -472,6 +476,9 @@ struct mad_device {
     obj_handle_t clr_vs, clr_fs[4], clr_dss[4]; int clr_state; SRWLOCK clr_lock;
     struct { UINT64 key; obj_handle_t pso; } clr_pso[32]; unsigned nclr_pso;
     LONG64 hp_live_bytes, hp_total_bytes; LONG hp_textures, hp_fallbacks;
+    /* sampler-cache (default 1; see CreateSampler): NULL and 0 until first sampler cached. Last member so nothing shifts. */
+    struct mad_smp_cache_ent *smp_cache;
+    LONG smp_cache_n;
 };
 static LONG g_tview_live, g_tview_made, g_xview_live;   /* ml1126 */
 static LONG g_resolve_locked, g_resolve_miss;   /* ml1132: address lookups that took live_lock */
@@ -1151,15 +1158,17 @@ static int mad_smpdesc_get(UINT64 id, struct mad_smpdesc *out) {
     ReleaseSRWLockShared(&g_smpdesc_lock);
     return found;
 }
-static void mad_note_sampler(struct mad_device *d, obj_handle_t smp) {
+/* Returns whether the list kept the sampler (0: it was released here). */
+static int mad_note_sampler(struct mad_device *d, obj_handle_t smp) {
     int kept = 0;
-    if (!d || !smp) return;
+    if (!d || !smp) return 0;
     AcquireSRWLockExclusive(&d->list_lock);
     if (mad_grow((void **)&d->samplers, &d->samplers_cap, d->nsamplers + 1, sizeof *d->samplers)) {
         d->samplers[d->nsamplers++] = smp; kept = 1;
     }
     ReleaseSRWLockExclusive(&d->list_lock);
     if (!kept) NSObject_release(smp);
+    return kept;
 }
 
 /* ---- resources ----------------------------------------------------------
@@ -1959,6 +1968,8 @@ struct mad_list {
      * the last latch per parameter (its table and cdata offset + 1) */
     struct mad_rootsig *rec_rs[2]; UINT64 rec_tab[2][MAD_ROOT_PARAM_MAX]; struct mad_heap *rec_heap;
     UINT64 lat_va[2][MAD_ROOT_PARAM_MAX]; unsigned lat_data[2][MAD_ROOT_PARAM_MAX];
+    int is_snap, detached;   /* #659 (opt-in async-snap): snapshot of recorded arrays for lockless Reset */
+    struct mad_list *snap_next;
 };
 
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
@@ -2034,6 +2045,7 @@ static HRESULT STDMETHODCALLTYPE list_Reset(ID3D12GraphicsCommandList *This,
     InterlockedIncrement(&l->alloc->recording);
     l->recorded_generation = l->alloc->generation;
     l->closed = 0;
+    l->detached = 0;
     l->ncmds = 0;
     l->nused = 0;
     l->ncdata = 0;
@@ -9913,6 +9925,8 @@ static void exec_resolve(struct mad_exec *e, const struct mad_cmd *c) {
     if (dview) NSObject_release(dview);
 }
 
+static volatile LONG g_cs_concurrent = -1;   /* madeira-duo cs-concurrent, see exec_dispatch */
+
 static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     struct wmtcmd_compute_setpso c_pso;
     e->wr_all = 1;   /* ml1116: a dispatch writes through UAVs we do not enumerate here */
@@ -9951,7 +9965,16 @@ static void exec_dispatch(struct mad_exec *e, const struct mad_cmd *c) {
     if (!e->cenc) {
         if (e->renc) InterlockedIncrement(&g_pass_end_dispatch);
         exec_end(e);
-        e->cenc = MTLCommandBuffer_computeCommandEncoder(e->cb, false); if (e->cenc) g_enc_seq++;
+        /* madeira-duo cs-concurrent (opt-in cs-concurrent = 1): overlap compute dispatches between barriers (fence modes 1-5). */
+        LONG cs_concurrent = InterlockedCompareExchange(&g_cs_concurrent, 0, 0);
+        if (cs_concurrent < 0) {
+            LONG configured = mad_cfg_int_pe("cs-concurrent", 0) ? 1 : 0;
+            LONG previous = InterlockedCompareExchange(&g_cs_concurrent, configured, -1);
+            cs_concurrent = previous < 0 ? configured : previous;
+            if (previous < 0 && configured)
+                d3d12_log("[madeira-d3d12] cs-concurrent: compute encoders are concurrent between barriers (madeira.cfg cs-concurrent)\n");
+        }
+        e->cenc = MTLCommandBuffer_computeCommandEncoder(e->cb, cs_concurrent > 0 && e->mode != 6); if (e->cenc) g_enc_seq++;
         e->cenc_pso = e->cpso; e->cenc_seq = g_enc_seq;
         if (g_fault_diag) mad_label(e->cenc, "C#%u %s fn=%llx:%s", g_enc_seq, e->cpso->vs_name,
                                     (unsigned long long)e->cpso->vs_fn, e->cpso->vs_name);
@@ -10577,6 +10600,80 @@ struct mad_subjob {
     ID3D12Fence *fence; UINT64 value;      /* SIGNAL / WAIT: AddRef'd */
     struct mad_swapchain *swap; UINT index;   /* PRESENT (ml1121): no reference held -- swap_Release drains the queue first */
 };
+/* Upstream Madeira #659 (opt-in async-snap = 1, default 0):
+ * detach command-list snapshots on async ExecuteCommandLists and move ml1070 latency wait off worker. */
+static int g_async_snap = -1;
+static int mad_async_snap_on(void) {
+    if (g_async_snap < 0) {
+        g_async_snap = mad_cfg_int_pe("async-snap", 0) ? 1 : 0;
+        if (g_async_snap)
+            d3d12_log("[madeira-d3d12] async-snap = 1: detached command-list snapshots and off-worker Present latency wait on (#659)\n");
+    }
+    return g_async_snap;
+}
+static void mad_list_rings_rewind(struct mad_list *l);
+static SRWLOCK g_snap_lock = SRWLOCK_INIT;
+static struct mad_list *g_snap_head, *g_snap_tail;
+static unsigned g_snap_count;
+
+static struct mad_list *mad_list_detach_snap(struct mad_list *l) {
+    struct mad_list *s = NULL;
+    AcquireSRWLockExclusive(&g_snap_lock);
+    if (g_snap_head && g_snap_count >= 16) {
+        s = g_snap_head;
+        g_snap_head = s->snap_next;
+        if (!g_snap_head) g_snap_tail = NULL;
+        s->snap_next = NULL;
+        g_snap_count--;
+    }
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    if (s) {
+        if (s->nrings) mad_list_rings_rewind(s);
+    } else {
+        s = calloc(1, sizeof *s);
+        if (!s) return NULL;
+        s->is_snap = 1;
+    }
+    {
+        struct mad_cmd *tc = s->cmds; unsigned tcc = s->ccap;
+        struct mad_resource **tu = s->used; unsigned tuc = s->ucap;
+        UINT32 *td = s->cdata; unsigned tdc = s->cdcap;
+        s->cmds = l->cmds; s->ccap = l->ccap; s->ncmds = l->ncmds;
+        l->cmds = tc; l->ccap = tcc; l->ncmds = 0;
+        s->used = l->used; s->ucap = l->ucap; s->nused = l->nused;
+        l->used = tu; l->ucap = tuc; l->nused = 0;
+        s->cdata = l->cdata; s->cdcap = l->cdcap; s->ncdata = l->ncdata;
+        l->cdata = td; l->cdcap = tdc; l->ncdata = 0;
+    }
+    s->vtbl = l->vtbl; s->refs = 1; s->iid = l->iid;
+    s->name = l->name; s->type = l->type; s->device = l->device;
+    s->closed = 1; s->recorded_generation = l->recorded_generation;
+    s->alloc = l->alloc;
+    if (s->alloc) ID3D12CommandAllocator_AddRef((ID3D12CommandAllocator *)s->alloc);
+    l->detached = 1;
+    return s;
+}
+
+static void mad_list_recycle_snap(struct mad_list *s) {
+    if (s->alloc) { ID3D12CommandAllocator_Release((ID3D12CommandAllocator *)s->alloc); s->alloc = NULL; }
+    s->ncmds = 0; s->nused = 0; s->ncdata = 0;
+    s->snap_next = NULL;
+    AcquireSRWLockExclusive(&g_snap_lock);
+    if (g_snap_count < 64) {
+        if (g_snap_tail) g_snap_tail->snap_next = s; else g_snap_head = s;
+        g_snap_tail = s;
+        g_snap_count++;
+        ReleaseSRWLockExclusive(&g_snap_lock);
+        return;
+    }
+    ReleaseSRWLockExclusive(&g_snap_lock);
+    if (s->nrings) mad_list_rings_rewind(s);
+    for (unsigned k = 0; k < s->nrings; k++) NSObject_release(s->rings[k]);
+    if (s->nrings) InterlockedExchangeAdd(&g_ring_chunks, -(LONG)s->nrings);
+    free(s->rings); free(s->ring_cpu); free(s->ring_gpu);
+    free(s->cmds); free(s->used); free(s->cdata);
+    free(s);
+}
 static void mad_sub_enqueue(struct mad_queue *q, struct mad_subjob *j) {
     j->next = NULL;
     EnterCriticalSection(&q->sub_lock);
@@ -10614,6 +10711,13 @@ static void STDMETHODCALLTYPE queue_ExecuteCommandLists(ID3D12CommandQueue *This
                               i, (long)l->recorded_generation, (long)l->alloc->generation);
                     q->rejected++;
                     continue;
+                }
+                if (!l->detached && mad_async_snap_on()) {
+                    struct mad_list *snap = mad_list_detach_snap(l);
+                    if (snap) {
+                        j->lists[n++] = snap;
+                        continue;
+                    }
                 }
                 list_AddRef((ID3D12GraphicsCommandList *)l);
                 InterlockedIncrement(&l->inflight);
@@ -11367,8 +11471,13 @@ static DWORD WINAPI mad_sub_worker(void *arg) {
             UINT i;
             mad_ecl_run((ID3D12CommandQueue *)q, j->count, (ID3D12CommandList *const *)j->lists);
             for (i = 0; i < j->count; i++) {
-                InterlockedDecrement(&j->lists[i]->inflight);
-                list_Release((ID3D12GraphicsCommandList *)j->lists[i]);
+                struct mad_list *jl = j->lists[i];
+                if (jl->is_snap) {
+                    mad_list_recycle_snap(jl);
+                    continue;
+                }
+                InterlockedDecrement(&jl->inflight);
+                list_Release((ID3D12GraphicsCommandList *)jl);
             }
             break;
         }
@@ -11933,8 +12042,15 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
     }
     case D3D12_FEATURE_SHADER_CACHE: {
         D3D12_FEATURE_DATA_SHADER_CACHE *c = data;
+        static int sc_lib = -1;
         if (size < sizeof *c) return E_INVALIDARG;
+        if (sc_lib < 0) {
+            sc_lib = mad_cfg_int_pe("d3d12-shader-cache-library", 0) ? 1 : 0;
+            if (sc_lib)
+                d3d12_log("[madeira-d3d12] d3d12-shader-cache-library = 1 (opt-in): reporting D3D12_SHADER_CACHE_SUPPORT_LIBRARY\n");
+        }
         c->SupportFlags = D3D12_SHADER_CACHE_SUPPORT_SINGLE_PSO;
+        if (sc_lib) c->SupportFlags |= D3D12_SHADER_CACHE_SUPPORT_LIBRARY;
         return S_OK;
     }
     case D3D12_FEATURE_COMMAND_QUEUE_PRIORITY: {
@@ -12053,6 +12169,7 @@ static ULONG STDMETHODCALLTYPE device_Release(ID3D12Device *This) {
         if (d->mtl_device) NSObject_release(d->mtl_device);
         DeleteCriticalSection(&d->live_lock);
         DeleteCriticalSection(&d->view_lock); free(d->vmap);
+        free(d->smp_cache);
         d3d12_log("[madeira-d3d12] destroyed %s\n", d->name);
         free(d);
     }
@@ -12439,20 +12556,55 @@ static void mad_hp_free_locked(struct mad_texheap *h, UINT64 off, UINT64 size) {
  * heaps freed with placed resources still held by an in-flight command buffer
  * are the new lifetime in ml1145. */
 static void mad_mheap_reclaim(struct mad_device *d, int all) {
-    obj_handle_t done_list[64]; void *done_mem[64]; unsigned nd = 0, i = 0;
     UINT64 done;
+    int pass;
     if (!d) return;
     done = mad_gpu_completed(d);
-    EnterCriticalSection(&d->heap_lock);
-    while (i < d->nmhret && nd < 64) {
-        if (all || d->mhret[i].serial + 2 <= done) { done_list[nd] = d->mhret[i].heap; done_mem[nd++] = d->mhret[i].mem; d->mhret[i] = d->mhret[--d->nmhret]; }
-        else i++;
+    for (pass = 0; pass < 2; pass++) {
+        for (;;) {
+            obj_handle_t got[64]; void *mem[64]; unsigned n = 0, i = 0;
+            EnterCriticalSection(&d->heap_lock);
+            while (i < d->nmhret && n < 64) {
+                struct mad_mhret *e = &d->mhret[i];
+                if ((pass == 0) == (e->obj != 0) && (all || e->serial + 2 <= done)) {
+                    got[n] = pass ? e->heap : e->obj; mem[n++] = e->mem;
+                    *e = d->mhret[--d->nmhret];
+                }
+                else i++;
+            }
+            LeaveCriticalSection(&d->heap_lock);
+            for (i = 0; i < n; i++) {
+                if (!pass) { NSObject_release(got[i]); continue; }
+                if (got[i]) { mad_unresident(d, got[i]); NSObject_release(got[i]); }
+                if (mem[i]) VirtualFree(mem[i], 0, MEM_RELEASE);   /* ml1154: a file-backed CPU-visible buffer's storage */
+            }
+            if (n < 64) break;
+        }
     }
-    LeaveCriticalSection(&d->heap_lock);
-    for (i = 0; i < nd; i++) {
-        if (done_list[i]) { mad_unresident(d, done_list[i]); NSObject_release(done_list[i]); }
-        if (done_mem[i]) VirtualFree(done_mem[i], 0, MEM_RELEASE);   /* ml1154: a file-backed CPU-visible buffer's storage */
+}
+/* madeira-bcd tex-defer (default 1): defer releasing textures, views, and resolve stand-ins
+ * until two more command buffers complete so Metal teardown never races NSObject_release. */
+static int g_tex_defer = -1;
+static int mad_tex_defer_on(void) {
+    if (g_tex_defer < 0) {
+        g_tex_defer = mad_cfg_int_pe("tex-defer", 1) ? 1 : 0;
+        d3d12_log("[madeira-d3d12] tex-defer = %d: a released texture %s\n", g_tex_defer,
+                  g_tex_defer ? "is kept until two more command buffers have completed" : "is released at once");
     }
+    return g_tex_defer;
+}
+static void mad_release_after_gpu(struct mad_device *d, obj_handle_t obj) {
+    int queued = 0;
+    if (!obj) return;
+    if (d && mad_tex_defer_on()) {
+        EnterCriticalSection(&d->heap_lock);
+        if (mad_grow((void **)&d->mhret, &d->mhret_cap, d->nmhret + 1, sizeof *d->mhret)) {
+            struct mad_mhret *e = &d->mhret[d->nmhret++];
+            e->heap = 0; e->mem = NULL; e->obj = obj; e->serial = (UINT64)d->gpu_serial; queued = 1;
+        }
+        LeaveCriticalSection(&d->heap_lock);
+    }
+    if (!queued) NSObject_release(obj);
 }
 static void mad_hp_reclaim_locked(struct mad_device *d) {
     UINT64 done = mad_gpu_completed(d); unsigned i = 0;
@@ -13165,6 +13317,33 @@ static unsigned mad_tvh_find(const struct mad_resource *r, UINT fmt, UINT64 off,
     }
     return r->ntview;
 }
+/* madeira-bcd typed-view-unlocked (opt-in, default 0): create plain 64B-aligned
+ * texture-buffer views outside device->view_lock, then re-check and publish under lock. */
+static volatile LONG g_tv_unl_made, g_tv_unl_lost;
+static int mad_tv_unlocked(void) {
+    static int on = -1;
+    if (on < 0) {
+        on = mad_cfg_int_pe("typed-view-unlocked", 0) ? 1 : 0;
+        if (on) d3d12_log("[madeira-d3d12] typed-view-unlocked = 1: typed buffer views are made outside the device's view lock\n");
+    }
+    return on;
+}
+static int mad_tv_plain_shape(UINT64 res_size, int shared, UINT pf, UINT bytes, UINT64 byte_off, UINT64 num, int uav, UINT al,
+                              struct WMTTextureInfo *ti, UINT64 *aligned_out, UINT64 *bpr_out, int *cut_out) {
+    UINT64 aligned = byte_off & ~(UINT64)(al - 1);
+    UINT64 width = num + (byte_off - aligned) / bytes;
+    int cut = 0;
+    if (aligned >= res_size) return 0;
+    if (aligned + width * bytes > res_size) { width = (res_size - aligned) / bytes; cut = 1; }
+    if (!width || width > (1u << 28)) return 0;
+    memset(ti, 0, sizeof *ti);
+    ti->pixel_format = (enum WMTPixelFormat)pf; ti->width = (uint32_t)width; ti->height = 1; ti->depth = 1; ti->array_length = 1;
+    ti->type = WMTTextureTypeTextureBuffer; ti->mipmap_level_count = 1; ti->sample_count = 1;
+    ti->usage = uav ? (WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite) : WMTTextureUsageShaderRead;
+    ti->options = shared ? WMTResourceStorageModeShared : WMTResourceStorageModePrivate;
+    *aligned_out = aligned; *bpr_out = width * bytes; *cut_out = cut;
+    return 1;
+}
 /* why (may be NULL): 0, or the g_vc_why index of a refusal (1-8) or of a view
  * cut short (9, still made). */
 static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, DXGI_FORMAT fmt,
@@ -13194,6 +13373,30 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
     if (k == r->ntview) {
         UINT al = mad_tv_align(d, pf, bytes);   /* madeira-bcd typed-view-align: 64 unless the switch says otherwise */
         int cut;
+        if (!x3 && al == 64 && mad_tv_unlocked() && !mad_tvs_on() &&
+            !(uav && (pf == WMTPixelFormatR32Uint || pf == WMTPixelFormatR32Sint) && mad_typed_uav_atomic())) {
+            struct WMTTextureInfo pti; UINT64 pre_aligned = 0, pre_bpr = 0; int pre_cut = 0;
+            if (mad_tv_plain_shape(r->size, r->cpu || r->own_mem, (UINT)pf, bytes, byte_off, num, uav, al, &pti, &pre_aligned, &pre_bpr, &pre_cut)) {
+                obj_handle_t pre; LONG m;
+                LeaveCriticalSection(&d->view_lock);
+                pre = MTLBuffer_newTexture(r->buffer, &pti, pre_aligned, pre_bpr);
+                EnterCriticalSection(&d->view_lock);
+                if (pre && !pti.gpu_resource_id) { NSObject_release(pre); pre = 0; }
+                k = mad_tvh_find(r, (UINT)fmt, byte_off, num, (UINT)uav);
+                if (k != r->ntview) {
+                    if (pre) { NSObject_release(pre); InterlockedIncrement(&g_tv_unl_lost); }
+                    goto have;
+                }
+                if (pre) {
+                    aligned = pre_aligned; elem_off = (byte_off - aligned) / bytes; width = pti.width; bpr = pre_bpr;
+                    ti = pti; cut = pre_cut; sh_gpu = 0; sh = NULL; tex = pre;
+                    if ((m = InterlockedIncrement(&g_tv_unl_made)) == 1 || !(m % 500000))
+                        d3d12_log("[typed-view] typed-view-unlocked: %ld views made outside the view lock, %ld more given up for the same "
+                                  "view made by another thread meanwhile\n", (long)m, (long)g_tv_unl_lost);
+                    goto made;
+                }
+            }
+        }
     again:
         cut = 0;
         aligned = byte_off & ~(UINT64)(al - 1);             /* linear texture alignment on Apple GPUs is <= 64 */
@@ -13238,6 +13441,7 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
             ti.gpu_resource_id = 0;
             goto again;
         }
+    made:
         if (cut && why) *why = 9;
         if (!tex || !ti.gpu_resource_id) {
             if (said_fail++ < 8)
@@ -13280,6 +13484,7 @@ static int mad_typed_buffer_view(struct mad_device *d, struct mad_resource *r, D
                       (unsigned)fmt, (unsigned long long)first, (unsigned long long)num, uav ? " (UAV)" : "",
                       (unsigned)width, (unsigned long long)elem_off);
     }
+have:
     elem_off = r->tview[k].eoff;   /* as the view was made (madeira-bcd typed-view-align may have moved its start) */
     if (r->tview[k].sh) mad_tvs_touch(r->tview[k].sh);   /* typed-view-shadow: in use, refresh it at the next calls */
     e->gpu_va = r->tview[k].sh_gpu ? r->tview[k].sh_gpu : r->gpu_address + r->tview[k].off;   /* madeira-bcd typed-view-shadow: the copy */
@@ -14712,8 +14917,8 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
             for (k = 0; k < r->nxview; k++) mad_uavtex_forget(r, r->xview[k].id);
         }
         if (r->cpu) mad_tvs_forget(r);   /* madeira-bcd typed-view-shadow: before its memory goes */
-        { unsigned k; for (k = 0; k < r->ntview; k++) if (r->tview[k].tex) { NSObject_release(r->tview[k].tex); InterlockedDecrement(&g_tview_live); } }   /* ml905; ml1126: never set members */
-        { unsigned k; for (k = 0; k < r->nxview; k++) if (r->xview[k].tex) { mad_unresident(r->owner, r->xview[k].tex); NSObject_release(r->xview[k].tex); InterlockedDecrement(&g_xview_live); } }   /* ml913 */
+        { unsigned k; for (k = 0; k < r->ntview; k++) if (r->tview[k].tex) { mad_release_after_gpu(r->owner, r->tview[k].tex); InterlockedDecrement(&g_tview_live); } }   /* ml905; ml1126: never set members */
+        { unsigned k; for (k = 0; k < r->nxview; k++) if (r->xview[k].tex) { mad_unresident(r->owner, r->xview[k].tex); mad_release_after_gpu(r->owner, r->xview[k].tex); InterlockedDecrement(&g_xview_live); } }   /* ml913 */
         if (r->metal_bytes) {   /* madeira-bcd metal-gap */
             InterlockedExchangeAdd64(&g_sa_tex_bytes, -(LONG64)r->metal_bytes);
             InterlockedExchangeAdd64(&g_sa_tex_logical, -(LONG64)r->acct_bytes);
@@ -14725,9 +14930,9 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
         if (r->texture && !r->borrowed && !r->hp_used && !r->placed_heap) mad_unresident(r->owner, r->texture);
         if (r->hp_used && r->owner) mad_hp_release(r->owner, r);   /* ml1072: block returns after the GPU is done with it */
         { unsigned k; for (k = 0; k < r->nview_old; k++) free(r->view_old[k]); free(r->tview); free(r->tvh); free(r->xview); }
-        if (r->buffer) NSObject_release(r->buffer);
-        if (r->texture && !r->borrowed) NSObject_release(r->texture);
-        if (r->resolve_tmp) NSObject_release(r->resolve_tmp);
+        if (r->buffer) mad_release_after_gpu(r->owner, r->buffer);
+        if (r->texture && !r->borrowed) mad_release_after_gpu(r->owner, r->texture);
+        if (r->resolve_tmp) mad_release_after_gpu(r->owner, r->resolve_tmp);
         if (r->placed_heap) { mad_pl_del(r->placed_heap, r); ID3D12Heap_Release((ID3D12Heap *)r->placed_heap); }   /* ml1145 */
         if (r->own_mem) {   /* ml1154: the GPU may still read it; free after its serial (reclaimed with the ml1148 list) */
             struct mad_device *md = r->owner; int queued = 0;
@@ -16584,6 +16789,48 @@ static void mad_sampler_info(struct WMTSamplerInfo *si, UINT filter, UINT au, UI
     if (red >= 2 || g_smp_census) mad_sampler_log(si, filter, cmp, who ? who : "?");
 }
 
+/* sampler-cache (default 1): reuse immutable Metal samplers per device when WMTSamplerInfo matches. */
+#define MAD_SMP_CACHE_N 512
+struct mad_smp_cache_ent { unsigned char key[offsetof(struct WMTSamplerInfo, gpu_resource_id)]; UINT64 id; obj_handle_t smp; };
+static volatile LONG g_smp_cache_on = -1;
+static LONG g_smp_cache_said;
+static int mad_smp_cache_on(void) {
+    LONG on = g_smp_cache_on;
+    if (on < 0) {
+        LONG cfg = mad_cfg_int_pe("sampler-cache", 1) ? 1 : 0;
+        LONG prev = InterlockedCompareExchange(&g_smp_cache_on, cfg, -1);
+        on = prev < 0 ? cfg : prev;
+        if (prev < 0)
+            d3d12_log("[madeira-d3d12] sampler-cache = %ld: %s (madeira.cfg sampler-cache; 0 turns the sharing off)\n", (long)cfg,
+                      cfg ? "identical CreateSampler descriptions share one Metal sampler" : "every CreateSampler call makes its own Metal sampler");
+    }
+    return on > 0;
+}
+static int mad_smp_cache_get(struct mad_device *d, struct WMTSamplerInfo *si, obj_handle_t *out) {
+    LONG i, n; int hit = 0;
+    AcquireSRWLockShared(&g_smp_cache_lock);
+    n = d->smp_cache_n;
+    for (i = 0; i < n; i++)
+        if (!memcmp(d->smp_cache[i].key, si, sizeof d->smp_cache[i].key)) {
+            si->gpu_resource_id = d->smp_cache[i].id; *out = d->smp_cache[i].smp; hit = 1; break;
+        }
+    ReleaseSRWLockShared(&g_smp_cache_lock);
+    if (hit && !g_smp_cache_said && !InterlockedExchange(&g_smp_cache_said, 1))
+        d3d12_log("[madeira-d3d12] sampler-cache: a CreateSampler description seen before got its first sampler again\n");
+    return hit;
+}
+static void mad_smp_cache_put(struct mad_device *d, const struct WMTSamplerInfo *si, obj_handle_t smp) {
+    AcquireSRWLockExclusive(&g_smp_cache_lock);
+    if (!d->smp_cache) d->smp_cache = calloc(MAD_SMP_CACHE_N, sizeof *d->smp_cache);
+    for (LONG i = 0; d->smp_cache && i < d->smp_cache_n; i++)
+        if (!memcmp(d->smp_cache[i].key, si, sizeof d->smp_cache[i].key)) { ReleaseSRWLockExclusive(&g_smp_cache_lock); return; }
+    if (d->smp_cache && d->smp_cache_n < MAD_SMP_CACHE_N) {
+        struct mad_smp_cache_ent *e = &d->smp_cache[d->smp_cache_n];
+        memcpy(e->key, si, sizeof e->key); e->id = si->gpu_resource_id; e->smp = smp;
+        d->smp_cache_n++;
+    }
+    ReleaseSRWLockExclusive(&g_smp_cache_lock);
+}
 static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
         const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE h) {
     struct mad_device *d = (struct mad_device *)This;
@@ -16592,12 +16839,21 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateSampler");   /* madeira-bcd: desc-guard */
 
     struct WMTSamplerInfo si;
+    obj_handle_t smp = 0; int cached = 0;
+    const int cache_on = mad_smp_cache_on();
     if (desc) {
         UINT border = (desc->BorderColor[0] > 0.5f) ? 2u : (desc->BorderColor[3] > 0.5f) ? 1u : 0u;
         mad_sampler_info(&si, desc->Filter, desc->AddressU, desc->AddressV, desc->AddressW, desc->MaxAnisotropy, desc->ComparisonFunc, border, desc->MinLOD, desc->MaxLOD, "CreateSampler");
     } else mad_sampler_info(&si, D3D12_FILTER_MIN_MAG_MIP_LINEAR, 3, 3, 3, 1, 0, 0, 0.0f, 1000.0f, "CreateSampler (no description)");
 
-    obj_handle_t smp = MTLDevice_newSamplerState(d->mtl_device, &si);
+    if (cache_on) cached = mad_smp_cache_get(d, &si, &smp);
+    if (!cached) {
+        smp = MTLDevice_newSamplerState(d->mtl_device, &si);
+        if (cache_on && smp) {
+            if (!mad_note_sampler(d, smp)) smp = 0;
+            else if (si.gpu_resource_id) mad_smp_cache_put(d, &si, smp);
+        }
+    }
     if (!smp || !si.gpu_resource_id) {
         d3d12_log("[madeira-d3d12] CreateSampler: the backend gave no argument-buffer sampler\n");
         memset(e, 0, sizeof *e);
@@ -16623,7 +16879,7 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
      * life. Samplers are few and immutable, and tying one to a descriptor slot
      * that the application may overwrite would need a lifetime story that this
      * milestone does not have. */
-    mad_note_sampler(d, smp);
+    if (!cache_on) mad_note_sampler(d, smp);
 }
 
 /* ---- pipeline state -------------------------------------------------------
@@ -16652,6 +16908,7 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
 #define MAD_IR_FAMILY_APPLE7  1007
 #define MAD_IR_FAMILY_APPLE8  1008
 #define MAD_IR_FAMILY_APPLE9  1009
+#define MAD_IR_FAMILY_APPLE10 1010   /* madeira-bcd dxil-target-latest */
 #define MAD_IR_FAMILY_METAL3  5001
 
 /* Read from winemetal.h's WMTGPUFamily. These are a DIFFERENT numbering from
@@ -16659,6 +16916,7 @@ static void STDMETHODCALLTYPE device_CreateSampler(ID3D12Device *This,
 #define MAD_MTL_FAMILY_APPLE7 1007
 #define MAD_MTL_FAMILY_APPLE8 1008
 #define MAD_MTL_FAMILY_APPLE9 1009
+#define MAD_MTL_FAMILY_APPLE10 1010   /* madeira-bcd dxil-target-latest */
 #define MAD_MTL_FAMILY_MAC2   2002
 
 /* One conversion target, decided ONCE from the device that will actually run
@@ -16709,6 +16967,14 @@ static void mad_resolve_target(struct mad_device *d) {
          * Nanite compute shader failed on the device and UE treated the failed
          * PSO as fatal. Every device this runtime targets runs iOS 26+. */
         snprintf(g_target.os_version, sizeof g_target.os_version, "18.0");
+        /* madeira-bcd dxil-target-latest (default 0): target Apple10 (when supported) + iOS 26.0. */
+        if (mad_cfg_int_pe("dxil-target-latest", 0)) {
+            int apple10 = MTLDevice_supportsFamily(d->mtl_device, MAD_MTL_FAMILY_APPLE10);
+            if (apple10) g_target.family = MAD_IR_FAMILY_APPLE10;
+            snprintf(g_target.os_version, sizeof g_target.os_version, "26.0");
+            d3d12_log("[madeira-d3d12] dxil-target-latest = 1: shaders are converted for family %u and iOS %s (device reports apple10=%d)\n",
+                      g_target.family, g_target.os_version, apple10);
+        }
     }
     g_target.resolved = 1;
     d3d12_log("[madeira-d3d12] conversion target: %s, family %u, min %s "
@@ -21549,7 +21815,7 @@ struct mad_swapchain {
     enum WMTPixelFormat pf;
     struct mad_resource *buffers[MAD_SWAP_MAX_BUFFERS];
     UINT nbuf, index;
-    UINT64 presents;
+    UINT64 presents, enq_presents;
     UINT max_latency;
     HANDLE latency_event;
     UINT64 present_serial[8];   /* ml1070: GPU serial the frame presented N ago must have passed */
@@ -21584,12 +21850,41 @@ static void mad_swap_release_fx(struct mad_swapchain *s) {
  * Animation. Everything here is optional: any failure leaves the plain copy.
  * The scaler reads a 2D view of the back buffer (they are 2D arrays, ml932)
  * and writes a private 2D texture that the present blit then copies. */
+/* madeira-bcd present-fx (MadeiraCtl op 30): query winemetal for present-fx state & screen size. */
+static int mad_pfx_upscale(const struct mad_swapchain *s, const char *v, double *f) {
+    struct madeira_ctl_args a;
+    UINT32 pi[5];
+    static LONG said;
+    memset(pi, 0, sizeof pi);
+    memset(&a, 0, sizeof a);
+    a.op = 30; a.ptr = (UINT64)(ULONG_PTR)pi; a.len = sizeof pi;
+    MadeiraCtl(&a);
+    if (!a.ret) return 0;
+    if (pi[0]) {
+        if (InterlockedIncrement(&said) <= 2)
+            d3d12_log("[madeira-d3d12] metalfx-upscale %s: present-fx is on, the presenter enlarges the picture -- no scaler in this swap chain\n", v);
+        return 1;
+    }
+    if (!strcmp(v, "fit") && pi[3] && pi[4] && s->desc.Width && s->desc.Height) {
+        double sw = s->desc.Width >= s->desc.Height ? (double)pi[3] : (double)pi[4];
+        double sh = s->desc.Width >= s->desc.Height ? (double)pi[4] : (double)pi[3];
+        *f = sw / (double)s->desc.Width;
+        if (sh / (double)s->desc.Height < *f) *f = sh / (double)s->desc.Height;
+        if (*f <= 0.0) *f = 1.0;
+        d3d12_log("[madeira-d3d12] metalfx-upscale fit: %ux%u on a %ux%u screen is a factor of %.3f%s\n", s->desc.Width, s->desc.Height,
+                  (unsigned)pi[3], (unsigned)pi[4], *f, *f < 1.1 ? " -- under 1.1, no scaler" : "");
+    }
+    return 0;
+}
+
 static void mad_swap_make_fx(struct mad_swapchain *s) {
     char v[32]; double f; UINT i, ow, oh;
     struct WMTFXSpatialScalerInfo si; struct WMTTextureInfo ti; struct WMTTextureSwizzleChannels sw;
     static LONG said;
     if (!mad_cfg_str_pe("metalfx-upscale", v, sizeof v) || !v[0]) return;
-    f = strtod(v, NULL);
+    f = 0.0;
+    if (mad_pfx_upscale(s, v, &f)) return;
+    if (f == 0.0) f = strtod(v, NULL);
     if (!(f >= 1.1)) return;
     if (f > 2.0) f = 2.0;   /* as DXMT's D3D11 MetalFX swapchain, which takes 1 to 2 */
     ow = ((UINT)(s->desc.Width * f + 0.5)) & ~1u;
@@ -21737,6 +22032,117 @@ static HRESULT STDMETHODCALLTYPE swap_QI(IDXGISwapChain4 *T, REFIID riid, void *
               (unsigned long)riid->Data1, riid->Data2, riid->Data3);
     return E_NOINTERFACE;
 }
+/* Lossless Scaling frame generation bridge for D3D12 (calls DXMT d3d11.dll only when MADEIRA_LSFG_CTL is set). */
+struct lsfg_bridge_frame {
+    UINT size, width, height, dxgi_format;
+    UINT64 input_texture, input_event, input_value;
+    UINT count, reserved;
+    UINT64 out_texture[3];
+    UINT64 out_event, out_value;
+    UINT64 done_event, done_value;
+};
+static struct {
+    int state;
+    int (*begin)(struct lsfg_bridge_frame *);
+    int (*run)(struct lsfg_bridge_frame *);
+    void (*abort_)(struct lsfg_bridge_frame *);
+    const void *sc;
+} g_lsfg;
+static void mad_blit_texture(obj_handle_t enc, obj_handle_t src, obj_handle_t dst, UINT w, UINT h) {
+    struct wmtcmd_blit_copy_from_texture_to_texture t2t;
+    memset(&t2t, 0, sizeof t2t);
+    t2t.type = WMTBlitCommandCopyFromTextureToTexture;
+    t2t.src = src;
+    t2t.src_size.width = w;
+    t2t.src_size.height = h;
+    t2t.src_size.depth = 1;
+    t2t.dst = dst;
+    MTLBlitCommandEncoder_encodeCommands(enc, (const struct wmtcmd_base *)&t2t);
+}
+static UINT mad_lsfg_before(struct mad_swapchain *s, struct mad_resource *src, struct lsfg_bridge_frame *lf) {
+    struct mad_device *dv;
+    obj_handle_t cb, enc;
+    if (g_lsfg.state < 0) return 0;
+    if (g_lsfg.state == 0) {
+        char b[8];
+        HMODULE m;
+        if (!GetEnvironmentVariableA("MADEIRA_LSFG_CTL", b, sizeof b)) { g_lsfg.state = -1; return 0; }
+        m = LoadLibraryA("d3d11.dll");
+        if (m) {
+            g_lsfg.begin = (int (*)(struct lsfg_bridge_frame *))(void *)GetProcAddress(m, "DXMTLsfgBegin");
+            g_lsfg.run = (int (*)(struct lsfg_bridge_frame *))(void *)GetProcAddress(m, "DXMTLsfgRun");
+            g_lsfg.abort_ = (void (*)(struct lsfg_bridge_frame *))(void *)GetProcAddress(m, "DXMTLsfgAbort");
+        }
+        if (!g_lsfg.begin || !g_lsfg.run || !g_lsfg.abort_) {
+            d3d12_log("[lsfg] madeira-bcd Direct3D 12 frame generation is not available: d3d11.dll has no bridge (%s)\n",
+                      m ? "functions missing" : "d3d11.dll did not load");
+            g_lsfg.state = -1;
+            return 0;
+        }
+        g_lsfg.state = 1;
+        d3d12_log("[lsfg] madeira-bcd Direct3D 12 frame generation: bridge found in d3d11.dll\n");
+    }
+    if (!src || !src->texture) return 0;
+    if (g_lsfg.sc && g_lsfg.sc != (const void *)s) return 0;
+    if (!g_lsfg.sc) {
+        if (src->width < 640 || src->height < 360) return 0;
+        g_lsfg.sc = (const void *)s;
+        d3d12_log("[lsfg] madeira-bcd Direct3D 12 frame generation follows swap chain %p (%ux%u, DXGI format %u)\n", (void *)s, (unsigned)src->width,
+                  (unsigned)src->height, (unsigned)s->desc.Format);
+    }
+    dv = s->queue->device;
+    if (!dv->mtl_queue) return 0;
+    memset(lf, 0, sizeof *lf);
+    lf->size = sizeof *lf; lf->width = src->width; lf->height = src->height; lf->dxgi_format = (UINT)s->desc.Format;
+    if (!g_lsfg.begin(lf)) return 0;
+    cb = MTLCommandQueue_commandBuffer(dv->mtl_queue);
+    enc = cb ? MTLCommandBuffer_blitCommandEncoder(cb) : 0;
+    if (!enc) { g_lsfg.abort_(lf); return 0; }
+    g_enc_seq++;
+    if (g_f6_used && dv->enc_fence) { obj_handle_t df = dv->enc_fence; f6_encode(enc, F6_BLIT, &df, 1, 0); }
+    mad_blit_texture(enc, src->texture, (obj_handle_t)lf->input_texture, src->width, src->height);
+    MTLCommandEncoder_endEncoding(enc);
+    MTLCommandBuffer_encodeSignalEvent(cb, (obj_handle_t)lf->input_event, lf->input_value);
+    MTLCommandBuffer_commit(cb);
+    return (UINT)g_lsfg.run(lf);
+}
+static void mad_lsfg_show(struct mad_swapchain *s, struct lsfg_bridge_frame *lf, UINT n, UINT w, UINT h) {
+    UINT i;
+    int signalled = 0;
+    if (!MTLSharedEvent_waitUntilSignaledValue((obj_handle_t)lf->out_event, lf->out_value, 40)) {
+        static LONG said;
+        if (InterlockedIncrement(&said) <= 5)
+            d3d12_log("[lsfg] madeira-bcd Direct3D 12: the passes were not done after 40 ms (event %llu of %llu); this frame goes without the extra pictures\n",
+                      (unsigned long long)MTLSharedEvent_signaledValue((obj_handle_t)lf->out_event), (unsigned long long)lf->out_value);
+        MTLSharedEvent_signalValue((obj_handle_t)lf->done_event, lf->done_value);
+        return;
+    }
+    for (i = 0; i < n && i < 3; i++) {
+        obj_handle_t dr = MetalLayer_nextDrawable(s->layer), tex, cb, enc;
+        obj_handle_t copy_src = (obj_handle_t)lf->out_texture[i];
+        UINT cw = w, ch = h;
+        if (!dr) break;
+        tex = MetalDrawable_texture(dr);
+        cb = tex ? MTLCommandQueue_commandBuffer(s->queue->device->mtl_queue) : 0;
+        if (!cb) break;
+        MTLCommandBuffer_encodeWaitForEvent(cb, (obj_handle_t)lf->out_event, lf->out_value);
+        if (s->fx_scaler && s->fx_out) {
+            obj_handle_t ff = (g_f6_used && s->queue->device->enc_fence) ? s->queue->device->enc_fence : 0;
+            MTLCommandBuffer_encodeSpatialScale(cb, s->fx_scaler, copy_src, s->fx_out, ff);
+            copy_src = s->fx_out; cw = s->fx_w; ch = s->fx_h;
+        }
+        enc = MTLCommandBuffer_blitCommandEncoder(cb);
+        if (enc) {
+            g_enc_seq++;
+            mad_blit_texture(enc, copy_src, tex, cw, ch);
+            MTLCommandEncoder_endEncoding(enc);
+        }
+        if (i + 1 == n || i + 1 == 3) { MTLCommandBuffer_encodeSignalEvent(cb, (obj_handle_t)lf->done_event, lf->done_value); signalled = 1; }
+        MTLCommandBuffer_presentDrawable(cb, dr);
+        MTLCommandBuffer_commit(cb);
+    }
+    if (!signalled) MTLSharedEvent_signalValue((obj_handle_t)lf->done_event, lf->done_value);
+}
 static ULONG STDMETHODCALLTYPE swap_AddRef(IDXGISwapChain4 *T) { return mad_addref((struct mad_obj *)T); }
 static ULONG STDMETHODCALLTYPE swap_Release(IDXGISwapChain4 *T) {
     struct mad_swapchain *s = (struct mad_swapchain *)T;
@@ -21753,6 +22159,7 @@ static ULONG STDMETHODCALLTYPE swap_Release(IDXGISwapChain4 *T) {
         t1 = mad_tick();
         mad_swap_release_buffers(s);
         if (g_layer_cfg_owner == s) g_layer_cfg_owner = NULL;   /* the next Present re-applies its own layer settings */
+        if (g_lsfg.sc == (const void *)s) g_lsfg.sc = NULL;   /* madeira-bcd: Lossless Scaling frame generation follows the next large swap chain */
         if (s->view) ReleaseMetalView(s->view);
         if (s->latency_event) CloseHandle(s->latency_event);
         if (s->factory) IDXGIFactory1_Release(s->factory);
@@ -21938,6 +22345,21 @@ static HRESULT swap_Present_inner(IDXGISwapChain4 *T, UINT sync, UINT flags) {
             EnterCriticalSection(&q->sub_lock); q->sub_presents++; LeaveCriticalSection(&q->sub_lock);
             mad_sub_enqueue(q, j);
             mad_present_throttle(q);
+            if (mad_async_snap_on()) {
+                if (!(g_sd_state > 0 && g_fence_strict >= 2)) {
+                    struct mad_device *dv = q->device;
+                    UINT lat = s->max_latency ? s->max_latency : 2; if (lat > 3) lat = 3;
+                    UINT64 ep = s->enq_presents++;
+                    UINT64 need = (ep >= lat) ? (UINT64)InterlockedCompareExchange64((volatile LONG64 *)&s->present_serial[(ep - lat) & 7], 0, 0) : 0;
+                    if (dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
+                        LONG64 tl = mad_qpc();
+                        MTLSharedEvent_waitUntilSignaledValue(dv->gpu_event, need, 1000);
+                        InterlockedIncrement64(&g_xp.n_lat); InterlockedExchangeAdd64(&g_xp.t_lat, mad_qpc() - tl);
+                    }
+                } else {
+                    s->enq_presents++;
+                }
+            }
             return S_OK;
         }
         mad_queue_drain(q);
@@ -22024,10 +22446,11 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
          * batches of frame N-latency (default 2, honouring 1..3). */
         struct mad_device *dv = s->queue->device;
         UINT lat = s->max_latency ? s->max_latency : 2; if (lat > 3) lat = 3;
-        UINT64 need = s->present_serial[(s->presents + 8 - lat) & 7];
-        s->present_serial[s->presents & 7] = (UINT64)dv->gpu_serial_committed;
+        UINT64 need = (UINT64)InterlockedCompareExchange64((volatile LONG64 *)&s->present_serial[(s->presents + 8 - lat) & 7], 0, 0);
+        int async_paced = (mad_async_snap_on() && s->queue && s->queue->sub_thread && !(g_sd_state > 0 && g_fence_strict >= 2));
+        InterlockedExchange64((volatile LONG64 *)&s->present_serial[s->presents & 7], (LONG64)dv->gpu_serial_committed);
         if (g_sd_state > 0 && g_fence_strict >= 2) need = (UINT64)dv->gpu_serial_committed;   /* madeira-bcd: fence-strict 2, the frame being presented */
-        if (dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
+        if (!async_paced && dv->gpu_event && need && (UINT64)mad_gpu_completed(dv) < need) {
             static LONG waits, said;
             LONG64 tl = mad_qpc();   /* ml1128 */
             UINT64 tw = mad_tick();
@@ -22068,6 +22491,11 @@ static void mad_present_run(struct mad_swapchain *s, UINT idx) {
                       s->desc.Width, s->desc.Height, (void *)s->hwnd, (unsigned long long)s->presents);
         mad_swd_step(s->queue, 'A');
         mad_swap_apply_layer(s);
+    }
+    {
+        struct lsfg_bridge_frame lf;
+        UINT ngen = mad_lsfg_before(s, src, &lf);
+        if (ngen) mad_lsfg_show(s, &lf, ngen, src->width, src->height);
     }
     mad_swd_step(s->queue, 'D');
     { LONG64 td = mad_qpc();   /* ml1128 */

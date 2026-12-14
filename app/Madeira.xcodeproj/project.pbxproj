@@ -231,6 +231,8 @@
 		A1005C0F /* SteamWorkshopFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0F /* SteamWorkshopFiles.swift */; };
 		A1005C0E /* SteamWorkshop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2005C0E /* SteamWorkshop.swift */; };
 		D1007701 /* JITBuiltInVPN.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2007701 /* JITBuiltInVPN.swift */; };
+		A100CB01 /* FrameGenLiveEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CB01 /* FrameGenLiveEngine.swift */; };
+		A100CB02 /* LosslessScalingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200CB02 /* LosslessScalingEngine.swift */; };
 		D1007702 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2007702 /* PacketTunnelProvider.swift */; };
 		D1007703 /* MadeiraVPNTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D2007705 /* MadeiraVPNTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -542,6 +544,8 @@
 		A2005C0F /* SteamWorkshopFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshopFiles.swift; sourceTree = "<group>"; };
 		A2005C0E /* SteamWorkshop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SteamWorkshop.swift; sourceTree = "<group>"; };
 		D2007701 /* JITBuiltInVPN.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JITBuiltInVPN.swift; sourceTree = "<group>"; };
+		A200CB01 /* FrameGenLiveEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrameGenLiveEngine.swift; sourceTree = "<group>"; };
+		A200CB02 /* LosslessScalingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LosslessScalingEngine.swift; sourceTree = "<group>"; };
 		D2007702 /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
 		D2007703 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		D2007704 /* VPNTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VPNTunnel.entitlements; sourceTree = "<group>"; };
@@ -831,6 +835,8 @@
 				A2000034 /* wine_stubs.c */,
 				A2000006 /* Madeira-Bridging-Header.h */,
 				D2007701 /* JITBuiltInVPN.swift */,
+				A200CB01 /* FrameGenLiveEngine.swift */,
+				A200CB02 /* LosslessScalingEngine.swift */,
 				A2000007 /* Madeira.entitlements */,
 				A2000008 /* Info.plist */,
 			);
@@ -1310,6 +1316,8 @@
 				B1000060 /* SigningRefresh.swift in Sources */,
 				B1000061 /* AppleSignIn.swift in Sources */,
 				D1007701 /* JITBuiltInVPN.swift in Sources */,
+				A100CB01 /* FrameGenLiveEngine.swift in Sources */,
+				A100CB02 /* LosslessScalingEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -598,7 +598,10 @@ volatile mach_port_t ios_last_exec_fault_thread = MACH_PORT_NULL;
  * eat a Mach fault per load. */
 unsigned long long ios_get_real_usd(void)
 {
-    return (unsigned long long)ios_exc_usd;
+    extern struct _KUSER_SHARED_DATA *user_shared_data;
+    uintptr_t u = (uintptr_t)ios_exc_usd;
+    if (!u || u == 0x7FFE0000) u = (uintptr_t)user_shared_data;
+    return (u && u != 0x7FFE0000) ? (unsigned long long)u : 0ULL;
 }
 
 /* ---- Self-healing stale-pointer patcher ----------------------------------

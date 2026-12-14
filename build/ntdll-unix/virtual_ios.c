@@ -367,6 +367,52 @@ static size_t ios_pool_holes_between( size_t total, size_t head, size_t tail, si
            ios_pool_hole_between( total, head, tail, h2_off, h2_end );
 }
 
+/* pool-code-policy-test:start */
+/* madeira-bcd pool-fg: the session's other programs get at most IOS_POOL_OTHER_MAX per JIT code buffer
+ * while MADEIRA_POOL_CODE_FOREGROUND = 1 and a game folder is named in MADEIRA_GAME_FOLDER / BCD_GAME_FOLDER.
+ * Carves freed or retired by the foreground game are held from other programs for IOS_POOL_FG_HOLD_SEC. */
+#define IOS_POOL_OTHER_MAX   (16u << 20)
+#define IOS_POOL_FG_HOLD_SEC 120
+
+static size_t ios_pool_game_folder_len( const char *folder )
+{
+    size_t n, k, seps = 0;
+
+    if (!folder) return 0;
+    n = strlen( folder );
+    while (n && (folder[n - 1] == '\\' || folder[n - 1] == '/')) n--;
+    for (k = 0; k < n; k++)
+    {
+        if ((unsigned char)folder[k] >= 0x80) return 0;
+        if (folder[k] == '\\' || folder[k] == '/') seps++;
+    }
+    return seps ? n : 0;
+}
+
+static int ios_pool_path_in_folder( const WCHAR *path, size_t len, const char *folder, size_t n )
+{
+    size_t k;
+
+    if (!path || !folder || !n || len <= n) return 0;
+    for (k = 0; k < n; k++)
+    {
+        WCHAR c = path[k], w = (unsigned char)folder[k];
+
+        if (c == '/') c = '\\';
+        if (w == '/') w = '\\';
+        if (c >= 'A' && c <= 'Z') c += 32;
+        if (w >= 'A' && w <= 'Z') w += 32;
+        if (c != w) return 0;
+    }
+    return path[n] == '\\' || path[n] == '/';
+}
+
+static int ios_pool_fg_held( int caller_other, int carve_fg, time_t freed_at, time_t now )
+{
+    return caller_other && carve_fg && now - freed_at < IOS_POOL_FG_HOLD_SEC;
+}
+/* pool-code-policy-test:end */
+
 /* The pool memory in [lo, hi) outside both holes, in at most three pieces
  * (ascending, 16 KB granular; smaller pieces dropped): what a head jump or a tail
  * carve skipped over, which stays usable. Returns the number of pieces. */
@@ -3781,6 +3827,7 @@ struct ios_tail_carve
     time_t freed_at;
     void  *peb;       /* madeira-bcd: the pseudo-process it was handed to (NULL = unknown) */
     int    retired;   /* madeira-bcd: freed because that process exited, not by FEX */
+    int    fg;        /* madeira-bcd pool-fg: last handed to the program being played */
 };
 static struct ios_tail_carve ios_tail_carves[IOS_TAIL_CARVE_MAX];
 
@@ -3922,6 +3969,62 @@ static unsigned ios_tail_carves_retire_owner( struct ios_tail_carve *carves, uns
         retired++;
     }
     return retired;
+}
+
+/* pool-carve-merge-test:start */
+#define IOS_POOL_CUT_MIN 0x100000
+
+/* 1 when the free carves `a` and `b` touch and may form one run. */
+static int ios_tail_carve_mergeable( const struct ios_tail_carve *a, const struct ios_tail_carve *b )
+{
+    return a->free && b->free && !a->retired && !b->retired &&
+           (a->off + a->size == b->off || b->off + b->size == a->off);
+}
+
+/* Merge carve `i` with every free neighbour; the caller holds ios_tail_carve_lock. */
+static unsigned ios_tail_carves_merge( struct ios_tail_carve *carves, unsigned *n, unsigned i )
+{
+    unsigned j = 0;
+
+    while (j < *n)
+    {
+        if (j == i || !ios_tail_carve_mergeable( &carves[i], &carves[j] ) ||
+            ios_tail_carve_in_low( carves[i].off ) != ios_tail_carve_in_low( carves[j].off ))
+        { j++; continue; }
+        if (carves[j].off < carves[i].off) carves[i].off = carves[j].off;
+        carves[i].size += carves[j].size;
+        {
+            int held_i = ios_pool_fg_held( 1, carves[i].fg, carves[i].freed_at, carves[j].freed_at );
+            int held_j = ios_pool_fg_held( 1, carves[j].fg, carves[j].freed_at, carves[i].freed_at );
+            time_t later = carves[j].freed_at > carves[i].freed_at ? carves[j].freed_at : carves[i].freed_at;
+
+            carves[i].freed_at = held_i == held_j ? later : held_i ? carves[i].freed_at : carves[j].freed_at;
+            carves[i].fg = held_i || held_j;
+        }
+        carves[j] = carves[--*n];
+        if (i == *n) i = j;
+        j = 0;
+    }
+    return i;
+}
+
+/* Cut `size` bytes from the top of the free carve `i` when it is at least IOS_POOL_CUT_MIN larger. */
+static unsigned ios_tail_carve_cut( struct ios_tail_carve *carves, unsigned *n, unsigned max, unsigned i, size_t size )
+{
+    if (carves[i].size < size || carves[i].size - size < IOS_POOL_CUT_MIN || *n >= max) return i;
+    carves[*n] = carves[i];
+    carves[*n].off = carves[i].off + carves[i].size - size;
+    carves[*n].size = size;
+    carves[i].size -= size;
+    return (*n)++;
+}
+/* pool-carve-merge-test:end */
+
+static int ios_pool_carve_merge_enabled(void)
+{
+    const char *e = getenv( "MADEIRA_POOL_CARVE_MERGE" ), *fg = getenv( "MADEIRA_POOL_CODE_FOREGROUND" );
+
+    return (e && e[0] == '1' && !e[1]) || (fg && fg[0] == '1' && !fg[1]);
 }
 
 /* A release by a thread of another process than the carve's owner: a dead
@@ -5449,7 +5552,7 @@ void ios_jit_set_teb(uintptr_t teb)
  * use (async-signal-safe — the SEGV redirect runs on the faulting thread),
  * with a pthread-key fallback for early boot before the slot offset is
  * known. NULL = unknown → resolves to parent/default mapping entries. */
-void *ios_jit_current_peb(void)
+static TEB *ios_jit_current_teb(void)
 {
     extern pthread_key_t ios_teb_tls_key;
     extern int ios_teb_tls_slot_offset;
@@ -5463,8 +5566,14 @@ void *ios_jit_current_peb(void)
         cur_teb = *(char **)(tsd_base + ios_teb_tls_slot_offset);
     }
     if (!cur_teb && ios_teb_tls_key) cur_teb = pthread_getspecific(ios_teb_tls_key);
-    if (!cur_teb) return NULL;
-    return ((TEB *)cur_teb)->Peb;
+    return (TEB *)cur_teb;
+}
+
+void *ios_jit_current_peb(void)
+{
+    TEB *teb = ios_jit_current_teb();
+
+    return teb ? teb->Peb : NULL;
 }
 
 /* Owner-aware main-image machine (X3 mixed-mode); registry in loader_ios.c. */
@@ -5472,6 +5581,48 @@ USHORT ios_cur_image_info_machine(void)
 {
     extern const SECTION_IMAGE_INFORMATION *ios_cur_image_info(void);
     return ios_cur_image_info()->Machine;
+}
+
+/* madeira-bcd pool-fg: classify caller as foreground game or helper process. */
+enum { IOS_POOL_FG_OFF = 0, IOS_POOL_FG_OTHER = 1, IOS_POOL_FG_GAME = 2 };
+static int ios_pool_fg_class(void)
+{
+    static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
+    static ULONG logged_pid[64];
+    static unsigned int logged_n;
+    const char *on = getenv( "MADEIRA_POOL_CODE_FOREGROUND" );
+    const char *env = getenv( "MADEIRA_GAME_FOLDER" );
+    char folder[1024], name[48];
+    size_t n, len = 0, k, base = 0;
+    const WCHAR *path = NULL;
+    RTL_USER_PROCESS_PARAMETERS *pp;
+    TEB *teb = ios_jit_current_teb();
+    PEB *peb = teb ? teb->Peb : NULL;
+    ULONG pid = teb ? HandleToULong( teb->ClientId.UniqueProcess ) : 0;
+    unsigned int i;
+    int cls;
+
+    if (!env || !env[0]) env = getenv( "BCD_GAME_FOLDER" );
+    if (!on || on[0] != '1' || on[1] || !env || (n = strlen( env )) >= sizeof(folder)) return IOS_POOL_FG_OFF;
+    memcpy( folder, env, n + 1 );
+    if (!(n = ios_pool_game_folder_len( folder ))) return IOS_POOL_FG_OFF;
+    pp = peb ? peb->ProcessParameters : NULL;
+    if (pp) { path = pp->ImagePathName.Buffer; len = pp->ImagePathName.Length / sizeof(WCHAR); }
+    cls = ios_pool_path_in_folder( path, len, folder, n ) ? IOS_POOL_FG_GAME : IOS_POOL_FG_OTHER;
+    pthread_mutex_lock( &log_lock );
+    for (i = 0; i < logged_n && logged_pid[i] != pid; i++) ;
+    if (i == logged_n && logged_n < 64)
+    {
+        logged_pid[logged_n++] = pid;
+        for (k = 0; path && k < len; k++) if (path[k] == '\\' || path[k] == '/') base = k + 1;
+        for (k = 0; path && base + k < len && k < sizeof(name) - 1; k++) name[k] = path[base + k] < 0x80 ? (char)path[base + k] : '?';
+        name[k] = 0;
+        dprintf( 2, "[pool-fg] madeira-bcd: %s is %s (game folder \"%s\")%s\n", k ? name : "(no image path)",
+                 cls == IOS_POOL_FG_GAME ? "the program being played" : "another program", folder,
+                 cls == IOS_POOL_FG_GAME ? "" : ": code buffers of at most 16 MB" );
+    }
+    pthread_mutex_unlock( &log_lock );
+    return cls;
 }
 
 /* Translate a PE address to a JIT pool address for a specific process.
@@ -5865,6 +6016,21 @@ static int ios_aux_heal_enabled( void )
     return cached;
 }
 
+static int ios_image_reload_mode( void );
+
+/* build 665: MADEIRA_AUX_IAT_HEAL_CHILD=0 keeps an owner-less caller copy from being
+ * healed to the calling child process's own copy (e.g. its private ntdll copy). */
+static int ios_aux_heal_child_enabled( void )
+{
+    static int cached = -1;
+    if (cached < 0)
+    {
+        const char *e = getenv( "MADEIRA_AUX_IAT_HEAL_CHILD" );
+        cached = !(e && e[0] == '0' && !e[1]);
+    }
+    return cached;
+}
+
 static uintptr_t ios_aux_adrp_page( uintptr_t pc, uint32_t insn )
 {
     int64_t imm = (int64_t)((((insn >> 5) & 0x7FFFFu) << 2) | ((insn >> 29) & 3u));
@@ -6007,7 +6173,10 @@ int ios_jit_heal_aux_iat( uintptr_t fault_pc, uintptr_t lr, void *thread_peb, ui
     if (!ios_jit_mappings[i].owner_peb)
     {
         int t = ios_aux_find_copy( jit_pc );
-        if (t < 0 || ios_jit_mappings[t].owner_peb) return 0;
+        if (t < 0) return 0;
+        if (ios_jit_mappings[t].owner_peb &&
+            (ios_jit_mappings[t].owner_peb != thread_peb || !ios_aux_heal_child_enabled() || !ios_image_reload_mode()))
+            return 0;
     }
 
     __atomic_store_n( (uint64_t *)(rw + (slot - rx)), (uint64_t)jit_pc, __ATOMIC_RELEASE );
@@ -7936,6 +8105,7 @@ struct file_view
     size_t        size;          /* size in bytes */
     unsigned int  protect;       /* protection for all pages at allocation time and SEC_* flags */
     unsigned int  ios_flags;     /* IOS_VIEW_* */
+    void         *ios_owner;     /* madeira-bcd: PEB that allocated it (for arena reap) */
 };
 #define IOS_VIEW_QUARANTINED 0x4   /* a dead thread's stack held by the stack quarantine */
 #define IOS_VIEW_WOW_CPU     0x8   /* [wow-cpu-pool]: the WoW64 CPU module (xtajit.dll) */
@@ -13532,6 +13702,49 @@ static void clear_arm64ec_range( const void *addr, size_t size );
  * are cleared so a reused range starts with a clean call-routing slate. */
 static void ios_sc_grants_owner_died( void *peb );
 
+/* madeira-bcd MADEIRA_FEX_ARENA_REAP: track exited pseudo-processes whose FEX arena
+ * views were not freed on exit (e.g. non-main-thread exit or OOM termination) and
+ * optionally release their views once IOS_FEXREAP_GRACE_MS has elapsed. */
+#define IOS_FEXREAP_MAX 16
+#define IOS_FEXREAP_GRACE_MS 3000ULL
+static struct { void *peb; unsigned long long died_ms; } ios_fexreap_q[IOS_FEXREAP_MAX];
+static int ios_fexreap_n;
+static pthread_mutex_t ios_fexreap_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t ios_fexreap_busy = PTHREAD_MUTEX_INITIALIZER;
+static void ios_fex_arena_reap_run( void );
+
+static int ios_fexreap_mode( void )
+{
+    static int mode = -1;
+    if (mode < 0)
+    {
+        const char *e = getenv( "MADEIRA_FEX_ARENA_REAP" );
+        mode = e && e[0] == '1' && !e[1] ? 1 : e && e[0] == '2' && !e[1] ? 2 : 0;
+    }
+    return mode;
+}
+
+static void ios_fexreap_note_dead( void *peb )
+{
+    int i;
+
+    if (!peb || !ios_fex_arena_base_unix) return;
+    pthread_mutex_lock( &ios_fexreap_lock );
+    for (i = 0; i < ios_fexreap_n; i++) if (ios_fexreap_q[i].peb == peb) break;
+    if (i == ios_fexreap_n)
+    {
+        if (ios_fexreap_n == IOS_FEXREAP_MAX)
+        {
+            memmove( &ios_fexreap_q[0], &ios_fexreap_q[1], sizeof(ios_fexreap_q[0]) * (IOS_FEXREAP_MAX - 1) );
+            ios_fexreap_n--;
+        }
+        ios_fexreap_q[ios_fexreap_n].peb = peb;
+        ios_fexreap_q[ios_fexreap_n].died_ms = ios_now_ms();
+        __atomic_store_n( &ios_fexreap_n, ios_fexreap_n + 1, __ATOMIC_RELEASE );
+    }
+    pthread_mutex_unlock( &ios_fexreap_lock );
+}
+
 void ios_jit_reclaim_process( void *peb )
 {
     size_t total = 0;
@@ -13541,6 +13754,7 @@ void ios_jit_reclaim_process( void *peb )
 
     /* madeira-bcd: its Social Club reservations go when the next helper asks */
     ios_sc_grants_owner_died( peb );
+    ios_fexreap_note_dead( peb );
     if (!peb || !rx_base) return;
 
     /* The alias-push callback lives in the emulator of the LAST process that
@@ -14171,6 +14385,21 @@ static struct file_view *find_view_range( const void *addr, size_t size )
         else return view;
     }
     return NULL;
+}
+
+/* madeira-bcd (R4 S1): the lowest view that overlaps [lo, hi), or NULL. virtual_mutex must be held. */
+static struct file_view *ios_lowest_view_in( char *lo, char *hi )
+{
+    struct file_view *v = find_view_range( lo, hi - lo );
+    struct rb_entry *e;
+
+    while (v && (e = rb_prev( &v->entry )))
+    {
+        struct file_view *p = RB_ENTRY_VALUE( e, struct file_view, entry );
+        if ((char *)p->base + p->size <= lo) break;
+        v = p;
+    }
+    return v;
 }
 
 
@@ -15589,6 +15818,7 @@ static NTSTATUS create_view( struct file_view **view_ret, void *base, size_t siz
     view->size    = size;
     view->protect = vprot;
     view->ios_flags = 0;
+    view->ios_owner = ios_jit_current_peb();
     if (use_kernel_writewatch) vprot &= ~VPROT_WRITEWATCH;
     set_page_vprot( base, size, vprot );
 
@@ -25401,6 +25631,7 @@ static NTSTATUS remove_pages_from_view( struct file_view *view, char *base, size
         new_view->size    = (char *)view->base + view->size - (char *)new_view->base;
         new_view->protect = view->protect;
         new_view->ios_flags = view->ios_flags;
+        new_view->ios_owner = view->ios_owner;
 
         unregister_view( view );
         view->size = base - (char *)view->base;
@@ -34699,6 +34930,10 @@ NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *s
     if (!*size_ptr) return STATUS_INVALID_PARAMETER;
 
 #ifdef WINE_IOS
+    /* madeira-bcd (R1 S1): reap views left in the emulator's arena by exited processes when no lock is held. */
+    if (__atomic_load_n( &ios_fexreap_n, __ATOMIC_ACQUIRE ) && limit_high && fex_arena_covers( (void *)limit_low, (void *)limit_high ))
+        ios_fex_arena_reap_run();
+
     /* iOS-Madeira: For FEX-style EC_CODE RWX allocations, allocate from the
      * JIT pool RX range directly. This avoids the cross-region RIP-relative
      * addressing problem: when emit_VA == execute_VA (both are the JIT pool
@@ -34730,6 +34965,8 @@ NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *s
         int kept_large_carve = 0, kept_big_carve = 0, reuse_all_carves = 0, retired_busy = 0;
         size_t tail_cap = ~(size_t)0, budget_cap = ~(size_t)0;
         void *carve_peb = ios_jit_current_peb();   /* madeira-bcd: the carve's owner, see ios_tail_carve_ready */
+        int fg_class = ios_pool_fg_class();          /* madeira-bcd pool-fg */
+        int carve_fg = fg_class == IOS_POOL_FG_GAME, carve_other = fg_class == IOS_POOL_FG_OTHER;
         /* ml459 (#75): cap a single EC code buffer at 16MB. FEX asks for 32MB
          * once its buffers get hot, but an old generation stays pinned by any
          * thread still referencing it (see [pool-tail] PIN) — and a 32MB
@@ -34776,10 +35013,12 @@ NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *s
                                             ios_pool_head_reserve +
                                             ios_pool_hole_between( ios_jit_pool_size_global, head_now, tail_now,
                                                                    ios_jit_hole2_off, ios_jit_hole2_end ) );
+            /* madeira-bcd pool-fg: the session's other programs get at most IOS_POOL_OTHER_MAX, from a free carve too (no lift) */
+            if (carve_other && cap > IOS_POOL_OTHER_MAX) cap = IOS_POOL_OTHER_MAX;
             /* A retired generation of this size already sitting on the carve
              * free-list costs the pool nothing new: never refuse that. */
             budget_cap = cap;
-            if (alloc_size > cap)
+            if (alloc_size > cap && !carve_other)
             {
                 unsigned fi;
                 time_t now = time( NULL );
@@ -34791,6 +35030,7 @@ NTSTATUS WINAPI NtAllocateVirtualMemoryEx( HANDLE process, PVOID *ret, SIZE_T *s
             }
             tail_cap = cap;
 
+            if (carve_other && alloc_size > cap) low_fits = 0;   /* pool-fg: region C's room is no exception for the others */
             if (alloc_size > cap && !low_fits) {
                 static int cap_log_n;
                 if (cap_log_n < 16) {
@@ -34819,6 +35059,7 @@ retry_code_carve_reuse:
             for (i = 0; i < ios_tail_carve_n; i++)
                 if (ios_tail_carve_ready( &ios_tail_carves[i], now ) && ios_tail_carves[i].size >= alloc_size &&
                     (low_ok || !ios_tail_carve_in_low( ios_tail_carves[i].off )) &&   /* madeira-bcd pool-low */
+                    !ios_pool_fg_held( carve_other, ios_tail_carves[i].fg, ios_tail_carves[i].freed_at, now ) &&   /* pool-fg */
                     (best == ~0u || ios_tail_carves[i].size < ios_tail_carves[best].size))
                     best = i;
             if (best != ~0u && !reuse_all_carves &&
@@ -34827,7 +35068,7 @@ retry_code_carve_reuse:
                 kept_large_carve = 1;
                 best = ~0u;
             }
-            else if (best != ~0u && !reuse_all_carves &&
+            else if (best != ~0u && !reuse_all_carves && !ios_pool_carve_merge_enabled() &&
                      ios_pool_preserve_big_carve( ios_tail_carves[best].size, alloc_size, budget_cap ))
             {
                 kept_big_carve = 1;
@@ -34853,13 +35094,18 @@ retry_code_carve_reuse:
             }
             if (best != ~0u)
             {
+                size_t from = ios_tail_carves[best].size;   /* madeira-bcd pool-merge: cut to the size asked */
+                if (ios_pool_carve_merge_enabled())
+                    best = ios_tail_carve_cut( ios_tail_carves, &ios_tail_carve_n, IOS_TAIL_CARVE_MAX, best, alloc_size );
                 void *jit_rx = (char *)ios_jit_rx_base_global + ios_tail_carves[best].off;
                 void *jit_rw = (char *)ios_jit_rw_base_global + ios_tail_carves[best].off;
                 size_t got = ios_tail_carves[best].size;
                 int was_retired = ios_tail_carves[best].retired;
                 ios_tail_carves[best].free = 0;
                 ios_tail_carves[best].retired = 0;
+                ios_tail_carves[best].fg = carve_fg;   /* madeira-bcd pool-fg */
                 ios_tail_carves[best].peb = carve_peb;
+                (void)from;
                 pthread_mutex_unlock( &ios_tail_carve_lock );
                 {
                     volatile uint32_t *rw_words = (volatile uint32_t *)jit_rw;
@@ -34912,6 +35158,7 @@ retry_code_carve_reuse:
                     ios_tail_carves[ios_tail_carve_n].freed_at = 0;
                     ios_tail_carves[ios_tail_carve_n].peb = carve_peb;
                     ios_tail_carves[ios_tail_carve_n].retired = 0;
+                    ios_tail_carves[ios_tail_carve_n].fg = carve_fg;
                     ios_tail_carve_n++;
                 }
                 pthread_mutex_unlock( &ios_tail_carve_lock );
@@ -35015,6 +35262,7 @@ retry_code_carve_reuse:
                         ios_tail_carves[ios_tail_carve_n].freed_at = 0;
                         ios_tail_carves[ios_tail_carve_n].peb = carve_peb;
                         ios_tail_carves[ios_tail_carve_n].retired = 0;
+                        ios_tail_carves[ios_tail_carve_n].fg = carve_fg;
                         ios_tail_carve_n++;
                     }
                     pthread_mutex_unlock( &ios_tail_carve_lock );
@@ -35186,6 +35434,7 @@ retry_code_carve_reuse:
                 ios_tail_carves[ios_tail_carve_n].freed_at = 0;
                 ios_tail_carves[ios_tail_carve_n].peb = carve_peb;
                 ios_tail_carves[ios_tail_carve_n].retired = 0;
+                ios_tail_carves[ios_tail_carve_n].fg = carve_fg;
                 ios_tail_carve_n++;
             }
             /* madeira-bcd split pool: this carve went below a hole; the span it
@@ -35202,6 +35451,7 @@ retry_code_carve_reuse:
                     ios_tail_carves[ios_tail_carve_n].freed_at = 0;   /* never executed, outside region C */
                     ios_tail_carves[ios_tail_carve_n].peb = NULL;
                     ios_tail_carves[ios_tail_carve_n].retired = 0;
+                    ios_tail_carves[ios_tail_carve_n].fg = 0;
                     ios_tail_carve_n++;
                 }
             }
@@ -35772,6 +36022,121 @@ static unsigned int ios_fd_reuse( const void *addr, SIZE_T size, ULONG type )
     }
     return n;
 }
+
+static unsigned ios_fexreap_listed_threads( void *peb )
+{
+    struct ntdll_thread_data *thread_data;
+    unsigned n = 0;
+
+    LIST_FOR_EACH_ENTRY( thread_data, &teb_list, struct ntdll_thread_data, entry )
+        if (CONTAINING_RECORD( thread_data, TEB, GdiTebBatch )->Peb == peb) n++;
+    return n;
+}
+
+static void ios_fex_arena_reap_one( void *peb, unsigned long long died_ms, unsigned long long now )
+{
+    extern int ios_peb_is_dead( const void *peb );
+    char *lo = (char *)ios_fex_arena_base_unix, *hi = (char *)ios_fex_arena_end_unix, *cur;
+    unsigned long long own_bytes = 0, all_bytes = 0, released_bytes = 0;
+    unsigned own_views = 0, all_views = 0, released = 0, refused = 0, listed = 0, guard = 0;
+    int mode = ios_fexreap_mode();
+    static unsigned lines;
+    char action[96] = "";
+    struct file_view *v;
+    sigset_t sigset;
+
+    if (!lo || hi <= lo || !ios_peb_is_dead( peb )) return;
+    server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+    listed = ios_fexreap_listed_threads( peb );
+    for (v = ios_lowest_view_in( lo, hi ); v && (char *)v->base < hi; )
+    {
+        struct rb_entry *e = rb_next( &v->entry );
+
+        if ((char *)v->base >= lo)
+        {
+            all_views++;
+            all_bytes += v->size;
+            if (v->ios_owner == peb && is_view_valloc( v ) && !(v->protect & (SEC_IMAGE | VPROT_SYSTEM)) &&
+                !(v->ios_flags & IOS_VIEW_QUARANTINED) && (char *)v->base + v->size <= hi)
+            {
+                own_views++;
+                own_bytes += v->size;
+            }
+        }
+        v = e ? RB_ENTRY_VALUE( e, struct file_view, entry ) : NULL;
+    }
+    server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+    if (!own_views) return;
+    if (mode == 1)
+    {
+        cur = lo;
+        while (cur < hi && guard++ < 65536)
+        {
+            void *vb = NULL;
+            size_t vs = 0;
+            int own = 0;
+
+            server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+            for (v = ios_lowest_view_in( cur, hi ); v && (char *)v->base < cur; )
+            {
+                struct rb_entry *e = rb_next( &v->entry );
+                v = e ? RB_ENTRY_VALUE( e, struct file_view, entry ) : NULL;
+            }
+            if (v && (char *)v->base < hi)
+            {
+                vb = v->base;
+                vs = v->size;
+                own = v->ios_owner == peb && is_view_valloc( v ) && !(v->protect & (SEC_IMAGE | VPROT_SYSTEM)) &&
+                      !(v->ios_flags & IOS_VIEW_QUARANTINED) && (char *)v->base + v->size <= hi;
+            }
+            server_leave_uninterrupted_section( &virtual_mutex, &sigset );
+            if (!vb) break;
+            cur = (char *)vb + vs;
+            if (!own) continue;
+            {
+                void *b = vb;
+                SIZE_T sz = 0;
+                if (NtFreeVirtualMemory( NtCurrentProcess(), &b, &sz, MEM_RELEASE )) refused++;
+                else { released++; released_bytes += vs; }
+            }
+        }
+    }
+    if (mode == 1)
+        snprintf( action, sizeof(action), "released %u view(s), %llu MB%s", released, released_bytes >> 20,
+                  refused ? " (others refused)" : "" );
+    if (lines++ < 64)
+        dprintf( 2, "[fex-arena] r652 peb=%p ended %llu ms ago holding %u view(s), %llu MB of the emulator's arena (%llu of %llu MB in views, "
+                    "%u view(s) in all); %u thread(s) of it still listed: %s\n",
+                 peb, now - died_ms, own_views, own_bytes >> 20, all_bytes >> 20, (unsigned long long)(hi - lo) >> 20, all_views, listed,
+                 mode == 1 ? action : mode == 2 ? "would be released (MADEIRA_FEX_ARENA_REAP = 1)" : "kept (MADEIRA_FEX_ARENA_REAP is not set)" );
+}
+
+static void ios_fex_arena_reap_run( void )
+{
+    int i;
+
+    if (pthread_mutex_trylock( &ios_fexreap_busy )) return;
+    for (;;)
+    {
+        void *peb = NULL;
+        unsigned long long died = 0, now = ios_now_ms();
+
+        pthread_mutex_lock( &ios_fexreap_lock );
+        for (i = 0; i < ios_fexreap_n; i++)
+            if (now - ios_fexreap_q[i].died_ms >= IOS_FEXREAP_GRACE_MS)
+            {
+                peb = ios_fexreap_q[i].peb;
+                died = ios_fexreap_q[i].died_ms;
+                ios_fexreap_q[i] = ios_fexreap_q[ios_fexreap_n - 1];
+                __atomic_store_n( &ios_fexreap_n, ios_fexreap_n - 1, __ATOMIC_RELEASE );
+                break;
+            }
+        pthread_mutex_unlock( &ios_fexreap_lock );
+        if (!peb) break;
+        ios_fex_arena_reap_one( peb, died, now );
+    }
+    pthread_mutex_unlock( &ios_fexreap_busy );
+}
 #endif
 
 NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *size_ptr, ULONG type )
@@ -35949,7 +36314,7 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
     {
         unsigned i;
         size_t off = (size_t)((char *)base - (char *)ios_jit_rx_base_global);
-        size_t carve_size = 0;
+        size_t carve_size = 0, run_off = 0, run_size = 0;
         void *caller_peb = ios_jit_current_peb();
         const char *defer_env = getenv( "MADEIRA_POOL_CODE_DEFER_FREE" );   /* 0: a FEX code buffer released while a thread runs in it is refused and stays live, as before */
         int defer_free = !(defer_env && !strcmp( defer_env, "0" ));
@@ -35997,14 +36362,25 @@ NTSTATUS WINAPI NtFreeVirtualMemory( HANDLE process, PVOID *addr_ptr, SIZE_T *si
             ios_tail_carves[i].free = 1;
             ios_tail_carves[i].freed_at = time( NULL );
             carve_size = ios_tail_carves[i].size;
+            if (ios_pool_carve_merge_enabled())   /* madeira-bcd pool-merge */
+            {
+                i = ios_tail_carves_merge( ios_tail_carves, &ios_tail_carve_n, i );
+                run_off = ios_tail_carves[i].off;
+                run_size = ios_tail_carves[i].size;
+            }
             break;
         }
         pthread_mutex_unlock( &ios_tail_carve_lock );
         if (carve_size)
         {
-            dprintf(2, "[jit-pool] tail FREE rx=%p size=0x%lx -> free-list rev=ml438%s\n",
+            char run[80] = "";
+
+            if (run_size > carve_size)
+                snprintf( run, sizeof(run), " (in a free run rx=%p size=0x%lx, madeira-bcd pool-merge)",
+                          (void *)((uintptr_t)ios_jit_rx_base_global + run_off), (unsigned long)run_size );
+            dprintf(2, "[jit-pool] tail FREE rx=%p size=0x%lx -> free-list rev=ml438%s%s\n",
                     (void *)base, (unsigned long)carve_size,
-                    ios_jit_low_contains( (uintptr_t)base ) ? " [pool-low] region C" : "");
+                    ios_jit_low_contains( (uintptr_t)base ) ? " [pool-low] region C" : "", run);
             *addr_ptr = base;
             *size_ptr = carve_size;
             return STATUS_SUCCESS;

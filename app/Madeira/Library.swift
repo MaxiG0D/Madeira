@@ -729,6 +729,10 @@ struct LibraryEntry: Codable, Identifiable {
     }
 
     var windowsPath: String { "C:\\" + relativePath.replacingOccurrences(of: "/", with: "\\") }
+    var gameFolder: String? {
+        if desktop == true { return nil }
+        return steamAppID != nil ? windowsPath : Self.folder(of: launchWindowsPath)
+    }
 
     /// The vsync mode to apply: a saved 30 or 40 FPS limit runs as 60 when it is
     /// not offered (DXMT without that cap would present uncapped).
@@ -874,6 +878,7 @@ struct LibraryEntry: Codable, Identifiable {
         // Export both choices: unsetting Directly lets a global env.MADEIRA_DESKTOP=1
         // turn the desktop back on when the bridge applies madeira.cfg.
         setenv("MADEIRA_DESKTOP", desktop == true || runsInDesktop ? "1" : "0", 1)
+        if let gameFolder { setenv("MADEIRA_GAME_FOLDER", gameFolder, 1) } else { unsetenv("MADEIRA_GAME_FOLDER") }
         if startsSteamGameDirectly, let steamAppID {
             // The game's own Steam identity (SteamAppId, SteamGameId, SteamAppPath = its install
             // folder) instead of the bridge's fixed one.
@@ -1930,6 +1935,23 @@ final class LibraryModel: ObservableObject {
         MetalHostView.shared.isHidden = true
         ProMotionIntent.shared.setActive(false)
         ThermalPacing.shared.end()
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                FrameGenLiveEngine.sessionEnded()
+                PresentFXEngine.sessionEnded()
+                VTInterpEngine.sessionEnded()
+                LosslessScalingEngine.shared.sessionEnded()
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    FrameGenLiveEngine.sessionEnded()
+                    PresentFXEngine.sessionEnded()
+                    VTInterpEngine.sessionEnded()
+                    LosslessScalingEngine.shared.sessionEnded()
+                }
+            }
+        }
         fputs("[frontend] returned to library\n", stderr)
         LogSummary.writeLater(from: LogStore.shared.logURL, source: "madeira-log.txt (this session)")
     }

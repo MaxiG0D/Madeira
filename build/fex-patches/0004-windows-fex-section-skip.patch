@@ -1,0 +1,92 @@
+Windows/Common: skip code invalidation for non-executable unmapped sections (MADEIRA_FEX_SECTION_SKIP=1)
+
+# SPDX-License-Identifier: GPL-3.0-only
+# Portions copyright 2026 Dragooon: code taken from https://github.com/willfaust/FEX
+# (pull request #40, commits 71d78809 and e6906d84) under GPL-3.0-or-later with
+# the Madeira Converter Exception.
+# Adapted from thebcd69/bcd-games tools/patch-fex-ios-section-skip.py (Copyright 2026 thebcd69).
+
+Opt-in via MADEIRA_FEX_SECTION_SKIP=1 (off by default). Avoids taking
+CodeInvalidationMutex and walking every thread's lookup cache when unmapping
+data-only file sections that never intersected XIntervals and do not touch
+sub-floor windows.
+
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+index 073d558..a234dfc 100644
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -59,6 +59,21 @@ uint64_t InvalidationTracker::OwnedSharedMutex::Self() {
+ static std::atomic<uint64_t> NestedNotificationSkips {0};
+ static std::atomic<uint64_t> NestedNotificationSkipsReported {0};
+ 
++// section-skip-v1 madeira-bcd (tools/patch-fex-ios-section-skip.py): MADEIRA_FEX_SECTION_SKIP=1 turns on the skip for unmapped sections that
++// were never executable (InvalidateContainingSection). Exactly "1"; off otherwise. Read once.
++static bool SectionSkipEnabled() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_SECTION_SKIP");
++    const bool On = Env && Env[0] == '1' && !Env[1];
++    if (On) {
++      LogMan::Msg::EFmt("[iOS-xrem] madeira-bcd section-skip=1 (MADEIRA_FEX_SECTION_SKIP=1): an unmapped section that was never "
++                        "executable takes no invalidation");
++    }
++    return On;
++  }();
++  return Enabled;
++}
++
+ #if !defined(ARCHITECTURE_arm64ec)
+ InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX,
+                                          const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads, uint64_t GuestBase)
+@@ -472,12 +487,49 @@ InvalidationTracker::InvalidateContainingSectionResult InvalidationTracker::Inva
+     SectionSize += Info.RegionSize;
+   }
+ 
+-  InvalidateIntervalInternal(SectionBase, SectionSize);
++  /* section-skip-v1 madeira-bcd (tools/patch-fex-ios-section-skip.py, willfaust/FEX pull request #40 by Dragooon): with
++   * MADEIRA_FEX_SECTION_SKIP=1 a freed section that never was executable has nothing to invalidate. Nothing is compiled from a
++   * range outside XIntervals, and a range leaves XIntervals only after it is invalidated. A range that touches a sub-floor
++   * image's window (either of its two names, ml1207) takes the full path regardless. */
++  bool SkipInvalidation = false;
++  if (Free && SectionSkipEnabled()) {
++    // section-skip-v1 decision begin
++    bool Executable;
++    {
++      std::unique_lock Lock(IntervalsLock);
++      Executable = XIntervals.Intersect({SectionBase, SectionBase + SectionSize});
++    }
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++    {
++      const uint64_t End = SectionBase + SectionSize;
++      uint64_t Low, Real, WinSize;
++      for (int i = 0; !Executable && IosSubfloorEnum(i, &Low, &Real, &WinSize); i++) {
++        if (WinSize && ((SectionBase < Low + WinSize && End > Low) || (Real && SectionBase < Real + WinSize && End > Real))) {
++          Executable = true;
++        }
++      }
++    }
++#endif
++    SkipInvalidation = !Executable;
++    // section-skip-v1 decision end
++  }
++  if (!SkipInvalidation) {
++    InvalidateIntervalInternal(SectionBase, SectionSize);
++  }
+ 
+   if (Free) {
+     std::unique_lock Lock(IntervalsLock);
+-    LogMan::Msg::EFmt("[iOS-xrem] via=section tracker={} {:#x}-{:#x}", static_cast<void*>(this),
+-                      SectionBase, SectionBase + SectionSize);
++    if (SkipInvalidation) {
++      static std::atomic<uint32_t> DataUnmaps;
++      const auto N = DataUnmaps.fetch_add(1, std::memory_order_relaxed) + 1;
++      if (N <= 8 || !(N & 1023)) {
++        LogMan::Msg::EFmt("[iOS-xrem] via=section-data #{} tracker={} {:#x}-{:#x}: never executable, no invalidation", N,
++                          static_cast<void*>(this), SectionBase, SectionBase + SectionSize);
++      }
++    } else {
++      LogMan::Msg::EFmt("[iOS-xrem] via=section tracker={} {:#x}-{:#x}", static_cast<void*>(this),
++                        SectionBase, SectionBase + SectionSize);
++    }
+     XIntervals.Remove({SectionBase, SectionBase + SectionSize});
+     RWXIntervals.Remove({SectionBase, SectionBase + SectionSize});
+     ForgetHotSMCPages(SectionBase, SectionBase + SectionSize);

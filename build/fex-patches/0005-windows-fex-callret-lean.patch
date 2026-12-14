@@ -1,0 +1,116 @@
+FEXCore/ARM64EC: omit redundant suspend doorbell test on direct CALL return block (MADEIRA_FEX_CALLRET_LEAN=1)
+
+# SPDX-License-Identifier: GPL-3.0-only
+# Portions copyright 2026 The Porthole authors: code taken from https://github.com/tylerkaska112/Porthole
+# (commit 99ec315, patch 0143) under GPL-3.0-or-later with the Madeira Converter Exception.
+# Adapted from thebcd69/bcd-games tools/patch-fex-ios-callret-lean.py (Copyright 2026 thebcd69).
+
+Opt-in via MADEIRA_FEX_CALLRET_LEAN=1 (off by default). Leaves out the
+suspend doorbell check at entry points that directly follow a guest CALL and
+have no other pending branches targeting them.
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/JIT.cpp b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+index 24b4b1d..0bc8b16 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JIT.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/JIT.cpp
+@@ -57,6 +57,7 @@ inline void IOSFlushOneInstr(void* RWAddr, void* RXAddr) {
+ #include <FEXCore/HLE/SyscallHandler.h>
+ 
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <unistd.h>
+ 
+@@ -919,7 +920,24 @@ void Arm64JITCore::EmitSuspendInterruptCheck() {
+ #endif
+ }
+ 
+-void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF) {
++// callret-lean-test:begin
++/* callret-lean-v1 madeira-bcd (tools/patch-fex-ios-callret-lean.py; from Porthole's patch 0143): whether the suspend doorbell test
++ * is left out at the point a guest CALL returns to. Only exactly "1" is on (default off); read once, when the process's emulator
++ * first emits such a point. Only the iOS ARM64EC module has the switch. */
++static bool CallRetLeanEnabled() {
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++  static const bool On = [] {
++    const char* Env = getenv("MADEIRA_FEX_CALLRET_LEAN");
++    return Env && Env[0] == '1' && !Env[1];
++  }();
++  return On;
++#else
++  return false;
++#endif
++}
++// callret-lean-test:end
++
++void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF, bool SkipSuspendCheck) {
+   // Get the address of the JITCodeHeader and store in to the core state.
+   // Two instruction cost, each 1 cycle.
+   adr_OrRestart(TMP1, &HeaderLabel);
+@@ -963,7 +981,11 @@ void Arm64JITCore::EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool C
+     }
+   }
+ 
+-  EmitSuspendInterruptCheck();
++  /* callret-lean-v1 madeira-bcd: the doorbell test is left out at the point a CALL returns to (the callee's own entry point, or
++   * ExitFunctionEC for an ARM64EC callee, tested it on the way). Every other entry point and every backward jump keeps its test. */
++  if (!SkipSuspendCheck) {
++    EmitSuspendInterruptCheck();
++  }
+ }
+ 
+ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size, bool SingleInst, const FEXCore::IR::IRListView* IR,
+@@ -1095,6 +1117,8 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+           // If we just emitted a call, but the block we're now emitting is not the return block so don't fallthrough.
+           b_OrRestart(PendingCallReturnTargetLabel);
+         }
++        // callret-lean-v1 madeira-bcd: this entry point directly follows the CALL it is the return block of, and nothing branches into it here
++        const bool IsCallReturnFallthrough = PendingCallReturnTargetLabel == &IsReturnTarget->second && !PendingTargetLabel;
+         PendingCallReturnTargetLabel = nullptr;
+ 
+         BindOrRestart(&IsReturnTarget->second);
+@@ -1104,7 +1128,7 @@ CPUBackend::CompiledCode Arm64JITCore::CompileCode(uint64_t Entry, uint64_t Size
+         /* ml1206: the high 16 bits carry the bytes left in this translation from the block start, so the
+          * dump can print the whole block (guest addresses stay below 2^48). */
+         IosRingEntryRIP = BlockStartRIP | (std::min<uint64_t>(Entry + Size - BlockStartRIP, 0xffff) << 48);   /* ml1205 */
+-        EmitEntryPoint(JITCodeHeaderLabel, CheckTF);
++        EmitEntryPoint(JITCodeHeaderLabel, CheckTF, IsCallReturnFallthrough && CallRetLeanEnabled());
+         // [iOS-Madeira] verbose EmitEntryPoint-done log suppressed
+       }
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/JITClass.h b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+index dbdb492..397d8d4 100644
+--- a/FEXCore/Source/Interface/Core/JIT/JITClass.h
++++ b/FEXCore/Source/Interface/Core/JIT/JITClass.h
+@@ -697,7 +697,9 @@ private:
+ 
+   void EmitSuspendInterruptCheck();
+ 
+-  void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF);
++  // callret-lean-v1 madeira-bcd (tools/patch-fex-ios-callret-lean.py): SkipSuspendCheck leaves the suspend doorbell test out of
++  // the entry point; only the point a CALL falls through into asks for it, and only with MADEIRA_FEX_CALLRET_LEAN=1.
++  void EmitEntryPoint(ARMEmitter::BackwardLabel& HeaderLabel, bool CheckTF, bool SkipSuspendCheck = false);
+ 
+ #define DEF_OP(x) void Op_##x(IR::IROp_Header const* IROp, IR::Ref Node)
+ 
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 2a76ec2..6ffcf84 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -1199,6 +1199,16 @@ NTSTATUS ProcessInit() {
+     IosCallRetStackElided = !(CallRetOpt && strcmp(CallRetOpt, "0") == 0);
+     LogMan::Msg::IFmt("FEX: callret-elide-v1 madeira-bcd enabled={}", IosCallRetStackElided != 0);
+   }
++#endif
++#ifdef FEX_IOS_HOST
++  {
++    /* callret-lean-v1 madeira-bcd (tools/patch-fex-ios-callret-lean.py): the JIT reads the same variable itself, the same way
++     * (CallRetLeanEnabled in JIT.cpp); here it is only said in the log, and only when it is on. */
++    const char* LeanOpt = getenv("MADEIRA_FEX_CALLRET_LEAN");
++    if (LeanOpt && LeanOpt[0] == '1' && !LeanOpt[1]) {
++      LogMan::Msg::IFmt("FEX: callret-lean-v1 madeira-bcd enabled=1 (no suspend check at the point a guest CALL returns to)");
++    }
++  }
+ #endif
+   CTX->InitCore();
+   Exception::HandlerConfig.emplace(*CTX);

@@ -22,12 +22,16 @@ WINDOWS_FARM_PREFIXES = (
 
 REBUILT_ARM64EC_DLLS = (
     "xtajit64.dll",
+    "kernelbase.dll",
     "d3d9.dll",
     "d3d10core.dll",
     "d3d11.dll",
     "dxgi.dll",
     "nvapi64.dll",
     "winemetal.dll",
+    "madeira_d3d12.dll",
+    "d3d12.dll",
+    "d3d12core.dll",
 )
 
 WINE_BUILTIN_MARKER = b"Wine builtin DLL"

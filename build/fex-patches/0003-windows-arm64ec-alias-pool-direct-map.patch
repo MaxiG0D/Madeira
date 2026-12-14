@@ -1,0 +1,188 @@
+Windows/ARM64EC: O(1) direct-mapped JIT-pool fast-out (IosAliasPoolDirect)
+
+Extends 0002's O(1) PE-to-pool alias cache with an 8192-slot 64 KB-granule
+direct-mapped table IosAliasPoolDirect[] indexed by pool address.
+
+When translated x64 code calls through a COM or C++ vtable inside a relocated
+ARM64EC DLL (e.g. d3d11.dll, dxgi.dll, XAudio2), the target in x9 is already
+inside the JIT-pool copy. Previously this missed IosAliasDirect[] and walked
+all ~200 entries in IosAliasEntries[] only to return x9 unchanged.
+IosAliasPoolDirect[] skips that walk in O(1) and also accelerates
+IosJitTranslate() and IosJitReverseTranslate().
+
+Applies on willfaust/FEX 1dc6ed49 after 0002. Madeira-only: not for FEX-Emu.
+
+diff --git a/Source/Windows/ARM64EC/IosJitAlias.cpp b/Source/Windows/ARM64EC/IosJitAlias.cpp
+index 618ea9b..e5e9f9d 100644
+--- a/Source/Windows/ARM64EC/IosJitAlias.cpp
++++ b/Source/Windows/ARM64EC/IosJitAlias.cpp
+@@ -53,6 +53,7 @@ volatile int IosAliasCount = 0;
+  * x64->EC call at up to a million calls a second. */
+ IosAliasEntry* volatile IosAliasLast = nullptr;
+ alignas(64) IosAliasEntry* volatile IosAliasDirect[kDirectSlots] = {};
++alignas(64) IosAliasEntry* volatile IosAliasPoolDirect[kDirectSlots] = {};
+ }
+ 
+ namespace {
+@@ -75,38 +76,48 @@ void WidenJitBounds(uint64_t JitBase, uint64_t Size) {
+   }
+ }
+ 
+-void ClearDirectForEntry(uint64_t PeBase, uint64_t Size, IosAliasEntry* Entry) {
++void ClearDirectTable(IosAliasEntry* volatile* Table, uint64_t Base, uint64_t Size, IosAliasEntry* Entry) {
+   if (!Size) {
+     return;
+   }
+   if (Size >= (static_cast<uint64_t>(kDirectSlots) << 16)) {
+     for (int s = 0; s < kDirectSlots; s++) {
+-      if (__atomic_load_n(&IosAliasDirect[s], __ATOMIC_RELAXED) == Entry) {
+-        __atomic_store_n(&IosAliasDirect[s], nullptr, __ATOMIC_RELEASE);
++      if (__atomic_load_n(&Table[s], __ATOMIC_RELAXED) == Entry) {
++        __atomic_store_n(&Table[s], nullptr, __ATOMIC_RELEASE);
+       }
+     }
+     return;
+   }
+-  uint64_t Page = PeBase >> 16;
+-  uint64_t EndPage = (PeBase + Size - 1) >> 16;
++  uint64_t Page = Base >> 16;
++  uint64_t EndPage = (Base + Size - 1) >> 16;
+   for (uint64_t P = Page; P <= EndPage; P++) {
+     uint64_t Slot = P & kDirectMask;
+-    if (__atomic_load_n(&IosAliasDirect[Slot], __ATOMIC_RELAXED) == Entry) {
+-      __atomic_store_n(&IosAliasDirect[Slot], nullptr, __ATOMIC_RELEASE);
++    if (__atomic_load_n(&Table[Slot], __ATOMIC_RELAXED) == Entry) {
++      __atomic_store_n(&Table[Slot], nullptr, __ATOMIC_RELEASE);
+     }
+   }
+ }
+ 
+-void PopulateDirectForEntry(uint64_t PeBase, uint64_t Size, IosAliasEntry* Entry) {
++void PopulateDirectTable(IosAliasEntry* volatile* Table, uint64_t Base, uint64_t Size, IosAliasEntry* Entry) {
+   if (!Size || Size > (64ULL << 20)) {
+     return;
+   }
+-  uint64_t Page = PeBase >> 16;
+-  uint64_t EndPage = (PeBase + Size - 1) >> 16;
++  uint64_t Page = Base >> 16;
++  uint64_t EndPage = (Base + Size - 1) >> 16;
+   for (uint64_t P = Page; P <= EndPage; P++) {
+-    __atomic_store_n(&IosAliasDirect[P & kDirectMask], Entry, __ATOMIC_RELEASE);
++    __atomic_store_n(&Table[P & kDirectMask], Entry, __ATOMIC_RELEASE);
+   }
+ }
++
++void ClearDirectForEntry(uint64_t PeBase, uint64_t JitBase, uint64_t Size, IosAliasEntry* Entry) {
++  ClearDirectTable(IosAliasDirect, PeBase, Size, Entry);
++  ClearDirectTable(IosAliasPoolDirect, JitBase, Size, Entry);
++}
++
++void PopulateDirectForEntry(uint64_t PeBase, uint64_t JitBase, uint64_t Size, IosAliasEntry* Entry) {
++  PopulateDirectTable(IosAliasDirect, PeBase, Size, Entry);
++  PopulateDirectTable(IosAliasPoolDirect, JitBase, Size, Entry);
++}
+ }  // namespace
+ 
+ extern "C" {
+@@ -471,7 +482,7 @@ void BTCpu64IosAddAliasMapping(uint64_t PeBase, uint64_t JitBase, uint64_t Size)
+      * (tools/patch-fex-ios-alias-retire-jit.py). */
+     if ((pb < PeBase + Size && PeBase < pb + sz) || (jb < JitBase + Size && JitBase < jb + sz)) {
+       g_Entries[i].Size = 0;
+-      ClearDirectForEntry(pb, sz, &g_Entries[i]);
++      ClearDirectForEntry(pb, jb, sz, &g_Entries[i]);
+       __sync_synchronize();
+     }
+   }
+@@ -484,7 +495,7 @@ void BTCpu64IosAddAliasMapping(uint64_t PeBase, uint64_t JitBase, uint64_t Size)
+       __sync_synchronize();
+       g_Entries[i].Size = Size; // published last: readers see a complete entry
+       __sync_synchronize();
+-      PopulateDirectForEntry(PeBase, Size, &g_Entries[i]);
++      PopulateDirectForEntry(PeBase, JitBase, Size, &g_Entries[i]);
+       return;
+     }
+   }
+@@ -508,7 +519,7 @@ void BTCpu64IosAddAliasMapping(uint64_t PeBase, uint64_t JitBase, uint64_t Size)
+   __sync_synchronize();
+   g_EntryCount = count + 1;
+   __sync_synchronize();
+-  PopulateDirectForEntry(PeBase, Size, &g_Entries[count]);
++  PopulateDirectForEntry(PeBase, JitBase, Size, &g_Entries[count]);
+ }
+ 
+ uint64_t IosJitTranslate(uint64_t Addr) {
+@@ -520,6 +531,14 @@ uint64_t IosJitTranslate(uint64_t Addr) {
+       return Cached->JitBase + (Addr - pb);
+     }
+   }
++  IosAliasEntry* PoolCached = __atomic_load_n(&IosAliasPoolDirect[(Addr >> 16) & kDirectMask], __ATOMIC_ACQUIRE);
++  if (PoolCached) {
++    uint64_t jb = PoolCached->JitBase;
++    uint64_t sz = PoolCached->Size;
++    if (Addr >= jb && Addr - jb < sz) {
++      return Addr;
++    }
++  }
+   int count = g_EntryCount;
+   for (int i = 0; i < count; i++) {
+     uint64_t pb = g_Entries[i].PeBase;
+@@ -535,6 +554,14 @@ uint64_t IosJitReverseTranslate(uint64_t Addr) {
+   if (Addr < __atomic_load_n(&g_JitLow, __ATOMIC_ACQUIRE) || Addr >= __atomic_load_n(&g_JitHigh, __ATOMIC_ACQUIRE)) {
+     return Addr;
+   }
++  IosAliasEntry* PoolCached = __atomic_load_n(&IosAliasPoolDirect[(Addr >> 16) & kDirectMask], __ATOMIC_ACQUIRE);
++  if (PoolCached) {
++    uint64_t jb = PoolCached->JitBase;
++    uint64_t sz = PoolCached->Size;
++    if (Addr >= jb && Addr - jb < sz) {
++      return PoolCached->PeBase + (Addr - jb);
++    }
++  }
+   int count = g_EntryCount;
+   for (int i = 0; i < count; i++) {
+     uint64_t jb = g_Entries[i].JitBase;
+diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
+index 803f68f..aaf3a7d 100644
+--- a/Source/Windows/ARM64EC/Module.S
++++ b/Source/Windows/ARM64EC/Module.S
+@@ -321,13 +321,13 @@ ExitFunctionECJit:
+   adrp x16, IosAliasDirect
+   add x16, x16, #:lo12:IosAliasDirect
+   ldr x16, [x16, x17, lsl #3]         // cached IosAliasEntry*
+-  cbz x16, ios_ec_xlate_walk
++  cbz x16, ios_ec_xlate_pool_check
+   ldr x23, [x16]                      // Entry.PeBase
+   sub x23, x9, x23
+   ldr x4, [x16, #16]                  // Entry.Size
+   cmp x23, x4
+   b.lo ios_ec_xlate_hit
+-  b ios_ec_xlate_walk
++  b ios_ec_xlate_pool_check
+ #endif
+ 
+   // Called into by FEXCore
+@@ -398,12 +398,23 @@ ExitFunctionSuspendResumePoint:
+   adrp x16, IosAliasDirect
+   add x16, x16, #:lo12:IosAliasDirect
+   ldr x16, [x16, x17, lsl #3]
+-  cbz x16, ios_ec_xlate_walk
++  cbz x16, ios_ec_xlate_pool_check
+   ldr x23, [x16]                      // Entry.PeBase
+   sub x23, x9, x23
+   ldr x4, [x16, #16]                  // Entry.Size
+   cmp x23, x4
+   b.lo ios_ec_xlate_hit
++ios_ec_xlate_pool_check:
++  // O(1) fast-out for targets already inside a JIT-pool copy (e.g. D3D11/DXGI/XAudio2 COM vtables).
++  adrp x16, IosAliasPoolDirect
++  add x16, x16, #:lo12:IosAliasPoolDirect
++  ldr x16, [x16, x17, lsl #3]
++  cbz x16, ios_ec_xlate_walk
++  ldr x23, [x16, #8]                  // Entry.JitBase
++  sub x23, x9, x23
++  ldr x4, [x16, #16]                  // Entry.Size
++  cmp x23, x4
++  b.lo ios_ec_xlate_done
+ ios_ec_xlate_walk:
+   adrp x17, IosAliasCount
+   ldr w17, [x17, #:lo12:IosAliasCount]

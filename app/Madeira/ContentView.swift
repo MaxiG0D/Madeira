@@ -3014,6 +3014,12 @@ struct ContentView: View {
             // upscaling writes it to the game's own lines). The D3D12 runtime reads
             // the key itself; D3D11 games get DXMT's MetalFX swapchain at the same
             // factor (DXMT takes 1 to 2).
+            if let line = LosslessScalingEngine.launch() { logStore.log(line) }
+            if let line = VTInterpEngine.launch() { logStore.log(line) }
+            if let fx = PresentFXEngine.launch() {
+                if let option = fx.option { dxmtOptions.append(option) }
+                logStore.log(fx.log)
+            } else
             if let txt = MadeiraConfig.gameValue("metalfx-upscale") ?? MadeiraConfig.get("metalfx-upscale"),
                let factor = Double(txt), factor >= 1.1 {
                 setenv("DXMT_METALFX_SPATIAL_SWAPCHAIN", "1", 1)

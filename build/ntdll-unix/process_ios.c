@@ -4209,6 +4209,25 @@ NTSTATUS WINAPI NtQueryInformationProcess( HANDLE handle, PROCESSINFOCLASS class
 
     TRACE( "(%p,0x%08x,%p,0x%08x,%p)\n", handle, class, info, size, ret_len );
 
+    /* madeira-bcd (build 663; MADEIRA_USD_DIRECT, default on): private class 1011
+     * returns the host address where KUSER_SHARED_DATA really lives (0 while not
+     * mapped yet), so 64-bit GetTickCount/GetTickCount64 read TickCount locklessly
+     * instead of taking a syscall or Mach exception per call. */
+    if (class == (PROCESSINFOCLASS)1011)
+    {
+        extern unsigned long long ios_get_real_usd(void);
+        const char *e = getenv( "MADEIRA_USD_DIRECT" );
+        const char *t = getenv( "MADEIRA_USD_TIME" );
+
+        if ((e && e[0] == '0' && !e[1]) || (t && t[0] == '0' && !t[1])) return STATUS_NOT_IMPLEMENTED;
+        if (size != sizeof(ULONG_PTR)) return STATUS_INFO_LENGTH_MISMATCH;
+        if (handle != GetCurrentProcess()) return STATUS_INVALID_PARAMETER;
+        if (!info) return STATUS_ACCESS_VIOLATION;
+        *(ULONG_PTR *)info = (ULONG_PTR)ios_get_real_usd();
+        if (ret_len) *ret_len = sizeof(ULONG_PTR);
+        return STATUS_SUCCESS;
+    }
+
     switch (class)
     {
     UNIMPLEMENTED_INFO_CLASS(ProcessBasePriority);
