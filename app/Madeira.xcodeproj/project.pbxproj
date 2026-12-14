@@ -186,6 +186,15 @@
 		A1000201 /* LogTail.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000201 /* LogTail.swift */; };
 		A1000202 /* FPSOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000202 /* FPSOverlay.swift */; };
 		A1000213 /* LibraryBCD.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000213 /* LibraryBCD.swift */; };
+		A1C0C001 /* CouchKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C001 /* CouchKit.swift */; };
+		A1C0C002 /* CouchCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C002 /* CouchCatalog.swift */; };
+		A1C0C003 /* CouchRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C003 /* CouchRoot.swift */; };
+		A1C0C004 /* CouchHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C004 /* CouchHome.swift */; };
+		A1C0C005 /* CouchLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C005 /* CouchLibrary.swift */; };
+		A1C0C006 /* CouchGame.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C006 /* CouchGame.swift */; };
+		A1C0C007 /* CouchQuickMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C007 /* CouchQuickMenu.swift */; };
+		A1C0C008 /* CouchSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C008 /* CouchSettings.swift */; };
+		A1C0C009 /* CouchDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C0C009 /* CouchDownloads.swift */; };
 		A1007C01 /* GPUCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2007C01 /* GPUCards.swift */; };
 		A1000914 /* LibraryPrefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000914 /* LibraryPrefs.swift */; };
 		A1000990 /* GameIniFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000990 /* GameIniFiles.swift */; };
@@ -495,6 +504,15 @@
 		A2000201 /* LogTail.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogTail.swift; sourceTree = "<group>"; };
 		A2000202 /* FPSOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FPSOverlay.swift; sourceTree = "<group>"; };
 		A2000213 /* LibraryBCD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBCD.swift; sourceTree = "<group>"; };
+		A2C0C001 /* CouchKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchKit.swift; sourceTree = "<group>"; };
+		A2C0C002 /* CouchCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchCatalog.swift; sourceTree = "<group>"; };
+		A2C0C003 /* CouchRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchRoot.swift; sourceTree = "<group>"; };
+		A2C0C004 /* CouchHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchHome.swift; sourceTree = "<group>"; };
+		A2C0C005 /* CouchLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchLibrary.swift; sourceTree = "<group>"; };
+		A2C0C006 /* CouchGame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchGame.swift; sourceTree = "<group>"; };
+		A2C0C007 /* CouchQuickMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchQuickMenu.swift; sourceTree = "<group>"; };
+		A2C0C008 /* CouchSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchSettings.swift; sourceTree = "<group>"; };
+		A2C0C009 /* CouchDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CouchDownloads.swift; sourceTree = "<group>"; };
 		A2007C01 /* GPUCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GPUCards.swift; sourceTree = "<group>"; };
 		A2000914 /* LibraryPrefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryPrefs.swift; sourceTree = "<group>"; };
 		A2000990 /* GameIniFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameIniFiles.swift; sourceTree = "<group>"; };
@@ -753,6 +771,15 @@
 				A2000201 /* LogTail.swift */,
 				A2000202 /* FPSOverlay.swift */,
 				A2000213 /* LibraryBCD.swift */,
+				A2C0C001 /* CouchKit.swift */,
+				A2C0C002 /* CouchCatalog.swift */,
+				A2C0C003 /* CouchRoot.swift */,
+				A2C0C004 /* CouchHome.swift */,
+				A2C0C005 /* CouchLibrary.swift */,
+				A2C0C006 /* CouchGame.swift */,
+				A2C0C007 /* CouchQuickMenu.swift */,
+				A2C0C008 /* CouchSettings.swift */,
+				A2C0C009 /* CouchDownloads.swift */,
 				A2007C01 /* GPUCards.swift */,
 				A2000914 /* LibraryPrefs.swift */,
 				A2000990 /* GameIniFiles.swift */,
@@ -1262,6 +1289,15 @@
 				A1000201 /* LogTail.swift in Sources */,
 				A1000202 /* FPSOverlay.swift in Sources */,
 				A1000213 /* LibraryBCD.swift in Sources */,
+				A1C0C001 /* CouchKit.swift in Sources */,
+				A1C0C002 /* CouchCatalog.swift in Sources */,
+				A1C0C003 /* CouchRoot.swift in Sources */,
+				A1C0C004 /* CouchHome.swift in Sources */,
+				A1C0C005 /* CouchLibrary.swift in Sources */,
+				A1C0C006 /* CouchGame.swift in Sources */,
+				A1C0C007 /* CouchQuickMenu.swift in Sources */,
+				A1C0C008 /* CouchSettings.swift in Sources */,
+				A1C0C009 /* CouchDownloads.swift in Sources */,
 				A1007C01 /* GPUCards.swift in Sources */,
 				A1000914 /* LibraryPrefs.swift in Sources */,
 				A1000990 /* GameIniFiles.swift in Sources */,

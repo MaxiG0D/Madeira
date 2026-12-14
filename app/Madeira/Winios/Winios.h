@@ -84,6 +84,9 @@ void winios_note_game_metal_hwnd(void *hwnd);
 void winios_session_reset(void);
 /* Ends a Dock session: explorer's desktop is asked to close (its own thread posts WM_CLOSE). */
 void winios_close_desktop(void);
+/* How many windows a swapchain had presented into were destroyed this process (a game
+ * quitting closes its window well before its process and Steam wind down). */
+int winios_presented_windows_destroyed(void);
 int winios_desktop_point_from_window(double wx, double wy, int *px, int *py);
 /* Main thread: the client rectangle shown by the direct-mode Metal layer.
  * Returns 0 in desktop mode, for launcher dialogs, or before a valid frame. */

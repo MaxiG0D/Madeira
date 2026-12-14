@@ -140,6 +140,7 @@ struct SettingsPageView: View {
     @AppStorage(TouchControlStyle.key) private var controlStyle = "glass"
     @State private var developerUI = !FrontendChoice.preferNew
     @State private var restartNotice = false
+    @AppStorage(CouchUI.key) private var couchUI: Bool = CouchUI.isOn
 
     var body: some View {
         Form { content }
@@ -220,6 +221,7 @@ struct SettingsPageView: View {
             Text("Pinch the library's cards to change how many fit across. Off, the cards use the original grid. Zoom haptics click as the pinch crosses a size.")
         }
         Section {
+            Toggle("Couch interface", isOn: $couchUI)
             Toggle("Use developer interface", isOn: Binding(get: { developerUI }, set: { on in
                 developerUI = on; FrontendChoice.choose(new: !on); restartNotice = true
             }))

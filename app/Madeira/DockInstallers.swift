@@ -444,7 +444,8 @@ enum DockInstallServices: Equatable, Sendable {
 /// before the step Madeira Dock asks it for (LaunchApp), so on the Dock route
 /// nothing runs them. Madeira does: every program not yet recorded runs once in
 /// the Dock session before the host, from a batch that reports each exit status.
-/// Every program is treated alike; nothing is decided by program name.
+/// Every program is treated alike; nothing is decided by program name, except .NET Framework
+/// and DirectX setups, which Wine answers for (DockInstallers.runnable, provideDirectX).
 enum DockInstallScripts {
     /// The programs of one install script. `installDir` replaces %INSTALLDIR% (a Windows
     /// path). `appID` records entries without a "HasRunKey" under Steam's per-app key.
@@ -921,6 +922,43 @@ enum DockInstallers {
         return key.contains("\\net framework setup\\ndp") || key.contains("\\commonredist\\dotnet\\")
     }
 
+    /// A DirectX runtime setup: DXSETUP.exe (DirectX June 2010 and earlier redistributables,
+    /// in Steam's _CommonRedist or a game's own folder), the DirectX web setup, or any entry
+    /// recorded under Steam's CommonRedist\DirectX key.
+    nonisolated static func isDirectXSetup(_ process: SteamInstallProcess) -> Bool {
+        let file = process.executable.split(separator: "\\").last.map { $0.lowercased() } ?? ""
+        if file == "dxsetup.exe" || file == "dxwebsetup.exe" { return true }
+        return process.run.key.lowercased().contains("\\commonredist\\directx")
+    }
+
+    /// The second exception to "never by name", next to .NET: DirectX setups. Everything a
+    /// DirectX redistributable installs (D3DX9/10/11, D3DCompiler, XAudio2, XACT, X3DAudio,
+    /// XAPOFX, XInput) is a Wine builtin in this bundle, and Direct3D itself is DXMT and
+    /// Madeira's D3D12. DXSETUP never finished here: Castlevania: Belmont's Curse Demo's ended
+    /// with -9 after its XACT step and took a whole session of its own (log 2026-12-14 13:03),
+    /// and Queen's Domain's needed One-time installs set to Skip. Proton marks these done in its
+    /// prefix the same way. The setups are dropped from the plan and their records written as
+    /// done, so a game whose only one-time install is DirectX starts straight away; a record
+    /// whose entry also runs another program is left to that program's batch. Returns `found`
+    /// without them.
+    static func provideDirectX(_ found: [SteamInstallProcess], app: Int, prefix: URL) -> [SteamInstallProcess] {
+        let directX = found.filter { isDirectXSetup($0) }
+        guard !directX.isEmpty else { return found }
+        let rest = found.filter { !isDirectXSetup($0) }
+        var runs: [SteamInstallRun] = []
+        for process in directX where !runs.contains(process.run) && !rest.contains(where: { $0.run == process.run }) {
+            runs.append(process.run)
+        }
+        var written = 0
+        do { written = try SteamInstallScripts.mark(runs, prefix: prefix) }
+        catch {
+            LogStore.shared.log("[dock-installers] app=\(app) directx records not written: \(error.localizedDescription)", level: .error)
+        }
+        LogStore.shared.log("[dock-installers] app=\(app) directx=provided programs=\(directX.map { DockInstallScripts.label($0.run) }.joined(separator: ",")) " +
+                            "records=\(runs.count) written=\(written): Wine's own DirectX is used, DXSETUP does not run")
+        return rest
+    }
+
     nonisolated static var bundleHas32Bit: Bool { bundled("i386-windows") }
     nonisolated static var bundleHasMsiexec: Bool {
         ["aarch64-windows", "arm64ec-windows", "i386-windows"].contains { bundled($0 + "/msiexec.exe") }
@@ -1094,7 +1132,12 @@ enum DockInstallers {
         }
         let defaultKey = flag("MADEIRA_INSTALL_DEFAULT_KEY")
         let skipDotNet = flag("MADEIRA_INSTALL_SKIP_DOTNET")   // 0: .NET Framework setups run too
-        let (found, scripts) = Self.found(game, drive: drive, defaultKey: defaultKey)
+        var (found, scripts) = Self.found(game, drive: drive, defaultKey: defaultKey)
+        // Wine's own DirectX: DirectX setups never run, and are recorded done
+        // (env.MADEIRA_INSTALL_SKIP_DIRECTX = 0: they run like any other program).
+        if flag("MADEIRA_INSTALL_SKIP_DIRECTX") {
+            found = provideDirectX(found, app: app, prefix: prefix)
+        }
         // A Record as done / Reset request saved since the last start, before the plan reads
         // the registry.
         applyRequest(game, found: found, prefix: prefix, drive: drive, others: others)

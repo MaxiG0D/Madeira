@@ -1301,6 +1301,8 @@ struct ContentView: View {
     /// replaces both bodies below, and a running library session gets the
     /// full-screen `sessionBody`.
     @ObservedObject private var library = LibraryModel.shared
+    /// The couch interface in the library's place (CouchKit.swift), switched at once.
+    @AppStorage(CouchUI.key) private var couchUI: Bool = CouchUI.isOn
     /// "Use New Interface" (actionButtons) applies at the next start.
     @State private var showFrontendRestart = false
 
@@ -1325,6 +1327,10 @@ struct ContentView: View {
                 if library.enabled && library.current != nil {
                     sessionBody
                         .navigationBarHidden(true)
+                } else if library.enabled && couchUI {
+                    // The couch interface (CouchRoot.swift): Settings › Interface switches it.
+                    CouchRoot(play: launchLibraryEntry, enableJIT: enableJIT,
+                              startDock: { startDock($0, compactPool: $1) })
                 } else if library.enabled {
                     LibraryView(play: launchLibraryEntry, enableJIT: enableJIT,
                                 startDock: { startDock($0, compactPool: $1) })
