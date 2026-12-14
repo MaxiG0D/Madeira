@@ -7,6 +7,7 @@
 // choices as rows and the session's actions. It sets what the Session menu sets,
 // on the same model, so the game's profile keeps it.
 
+import Combine
 import SwiftUI
 
 struct CouchQuickMenu: View {
