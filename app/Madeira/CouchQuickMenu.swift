@@ -100,12 +100,12 @@ struct CouchQuickMenu: View {
                     controls.visible = true; controls.editing = true; model.menu = false
                 }
                 if model.dockGameEnded {
-                    CouchMenuButton(title: "Close Madeira").couchFocusable("quick.closeapp") {
+                    CouchMenuButton(title: "Close Playbox").couchFocusable("quick.closeapp") {
                         LogStore.shared.log("[frontend] closing Madeira after the Dock game ended")
                         exit(0)
                     }
                 } else if model.forceCloseOffered {
-                    CouchMenuButton(title: "Force close Madeira", danger: true).couchFocusable("quick.force") {
+                    CouchMenuButton(title: "Force close Playbox", danger: true).couchFocusable("quick.force") {
                         LogStore.shared.log("[frontend] force close: the program ignored the close request; closing Madeira", level: .error)
                         exit(0)
                     }
