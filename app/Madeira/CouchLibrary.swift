@@ -86,7 +86,7 @@ struct CouchLibrary: View {
                         LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: count), spacing: 30) {
                             ForEach(items) { title in
                                 CouchCoverCard(title: title, width: width, showsTitle: true)
-                                    .couchFocusable("lib.card." + title.id) { openGame(title.id) }
+                                    .couchFocusable("lib.card." + title.id, identified: false) { openGame(title.id) }
                             }
                         }
                         .padding(.horizontal, Couch.margin)
@@ -96,7 +96,7 @@ struct CouchLibrary: View {
                     .scrollDismissesKeyboard(.immediately)
                     .onChange(of: focus.focused) { _, id in
                         guard let id, id.hasPrefix("lib.card.") else { return }
-                        withAnimation(Couch.focusSpring) { proxy.scrollTo(id, anchor: .center) }
+                        withAnimation(Couch.focusSpring) { proxy.scrollTo(String(id.dropFirst("lib.card.".count)), anchor: .center) }
                     }
                 }
                 .onAppear { columns = count }

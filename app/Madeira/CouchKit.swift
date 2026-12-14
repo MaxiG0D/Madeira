@@ -360,8 +360,11 @@ extension View {
 
     /// A control the pad can reach. `activate` runs on A (and on tap, when `tap` is true);
     /// `adjust` takes left and right (-1, +1) in place of moving the focus.
-    func couchFocusable(_ id: String, tap: Bool = true, activate: (() -> Void)? = nil, adjust: ((Int) -> Void)? = nil) -> some View {
-        modifier(CouchFocusableModifier(id: id, tap: tap, activate: activate, adjust: adjust))
+    /// `identified: false` leaves the view's identity to its ForEach: in a lazy grid only
+    /// that identity reaches ScrollViewReader for rows not built yet.
+    func couchFocusable(_ id: String, tap: Bool = true, identified: Bool = true,
+                        activate: (() -> Void)? = nil, adjust: ((Int) -> Void)? = nil) -> some View {
+        modifier(CouchFocusableModifier(id: id, tap: tap, identified: identified, activate: activate, adjust: adjust))
     }
 }
 
@@ -402,6 +405,7 @@ extension EnvironmentValues {
 private struct CouchFocusableModifier: ViewModifier {
     let id: String
     let tap: Bool
+    let identified: Bool
     let activate: (() -> Void)?
     let adjust: ((Int) -> Void)?
     @Environment(\.couchScope) private var scope
@@ -410,7 +414,7 @@ private struct CouchFocusableModifier: ViewModifier {
     func body(content: Content) -> some View {
         focus.register(id, scope: scope, activate: activate, adjust: adjust)
         let on = focus.focused == id && focus.usingController && focus.scope == scope
-        return content
+        let view = content
             .environment(\.couchFocused, on)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -419,7 +423,9 @@ private struct CouchFocusableModifier: ViewModifier {
             }
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { focus.setFrame($0, for: id) }
             .onDisappear { focus.unregister(id) }
-            .id(id)
+        return Group {
+            if identified { view.id(id) } else { view }
+        }
     }
 }
 
