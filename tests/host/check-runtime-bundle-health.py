@@ -47,7 +47,7 @@ def build_healthy_entries() -> dict[str, bytes]:
     arm64 = 0xAA64
     x86 = 0x14C
     entries: dict[str, bytes] = {
-        "arm64ec-windows/ntdll.dll": make_pe(x64, payload=b"tls-jit-sync", wine_builtin=True),
+        "arm64ec-windows/ntdll.dll": make_pe(x64, payload=b"tls-jit-sync [tid-x64]", wine_builtin=True),
         "arm64ec-windows/wineios.drv": make_pe(x64, wine_builtin=False),
         "arm64ec-windows/dcomp.dll": make_pe(x64, wine_builtin=True),
         "arm64ec-windows/vulkan-1.dll": make_pe(x64, wine_builtin=True),

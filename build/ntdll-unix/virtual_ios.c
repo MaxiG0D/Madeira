@@ -1052,7 +1052,7 @@ extern int ios_fast_footprint;
  * P cores paid for. Page warming still runs every cycle; the .text sweep keeps
  * its cadence. MADEIRA_WARMER_SWEEP_CYCLES (default 30, ~1 min; 5 restores the
  * old 10 s map walk with the inventory every 15). */
-/* madeira-bcd lean-diag (env.MADEIRA_LEAN_DIAG = 1, opt-in; server_ios.c reads the
+/* madeira-bcd lean-diag (env.MADEIRA_LEAN_DIAG, default 1; server_ios.c reads the
  * same switch for its samplers). The warmer keeps warming every page every cycle
  * and keeps its [footprint] line; what is diagnostic only runs rarely: the map
  * walk ([phys-map], [holes<64G], [malloc-zones]) and the slot/window inventory
@@ -1069,7 +1069,7 @@ static int ios_lean_diag_virtual( void )
     if (v < 0)
     {
         const char *e = getenv( "MADEIRA_LEAN_DIAG" );
-        v = e && *e && strcmp( e, "0" ) != 0;
+        v = !(e && strcmp( e, "0" ) == 0);
     }
     return v;
 }
@@ -1098,7 +1098,7 @@ static unsigned ios_warmer_sweep_cycles( void )
         const char *e = getenv( "MADEIRA_WARMER_SWEEP_CYCLES" );
         const char *lean = getenv( "MADEIRA_LEAN_DIAG" );   /* madeira-bcd lean-diag: 300 (~10 min) */
         unsigned long n = e && *e ? strtoul( e, NULL, 10 ) : 0;
-        v = n >= 1 && n <= 100000 ? (unsigned)n : lean && *lean && strcmp( lean, "0" ) != 0 ? 300 : 30;
+        v = n >= 1 && n <= 100000 ? (unsigned)n : !(lean && strcmp( lean, "0" ) == 0) ? 300 : 30;
     }
     return v;
 }

@@ -1022,14 +1022,14 @@ OVERLAY = {
                         "100 ms now goes before such a paint. 0: the strict order, as before. Read once per app run."},
     # madeira-bcd: lean periodic diagnostics (build/ntdll-unix/server_ios.c, virtual_ios.c).
     "env.MADEIRA_LEAN_DIAG": {"category": "Debugging / logs", "title": "Lean diagnostics (no thread-suspending samplers)",
-                "kind": "bool", "default": "0",
+                "kind": "bool", "default": "1",
                 "sources": ["build/ntdll-unix/server_ios.c", "build/ntdll-unix/virtual_ios.c"],
-                "note": "1: the samplers that suspend threads stop ([thread-sample] bursts every 20 s, the guest RIP "
+                "note": "Default on. The samplers that suspend threads stay off ([thread-sample] bursts every 20 s, the guest RIP "
                         "profile behind [rip-profile] and [cpu-split], [wprof]); the warmer's address-space walks "
                         "([phys-map], slot and window inventory) run every ~10 min instead of every minute, its zone "
                         "check and allocation probe every minute instead of every 2 s; mprotect_exec's per-call ERR "
                         "line is kept for the first 200 calls, then every 1000th. [xp], [xp-t], [xp-api] and "
-                        "[sync-census] keep their rates. Off (default): every diagnostic as before. Read at session start."},
+                        "[sync-census] keep their rates. 0: re-enable every periodic diagnostic. Read at session start."},
     # madeira-bcd: the runtime's native helper threads at utility QoS (build/ntdll-unix/thread_ios.c).
     "env.MADEIRA_ECO_NATIVE": {"category": "Wine core (ntdll)", "title": "Runtime helper threads on efficiency cores",
                 "kind": "bool", "default": "0",
@@ -1387,8 +1387,8 @@ OVERLAY = {
              "choices": [("", "Off"), ("fit", "To the screen"), ("1.5", "1.5x"), ("2", "2x")]},
     # madeira-bcd Tier 1 & 2 performance and frame-generation options
     "env.MADEIRA_FEX_SECTION_SKIP": {"category": "x86 emulation (FEX)", "title": "Skip code invalidation for non-executable unmapped sections",
-                "kind": "bool", "default": "0", "sources": ["build/fex-patches/0004-windows-fex-section-skip.patch"],
-                "note": "Default off. 1: when an unmapped section view was never executable, FEX skips emulator code invalidation on unmap (preserving invalidation across sub-floor image windows). Read when each program starts."},
+                "kind": "bool", "default": "1", "sources": ["build/fex-patches/0004-windows-fex-section-skip.patch"],
+                "note": "Default on. When an unmapped section view was never executable, FEX skips emulator code invalidation on unmap (preserving invalidation across sub-floor image windows). 0: restore full invalidation on every unmap. Read when each program starts."},
     "env.MADEIRA_FEX_CALLRET_LEAN": {"category": "x86 emulation (FEX)", "title": "64-bit JIT: omit suspend check at CALL return site (experiment)",
                 "kind": "bool", "default": "0", "sources": ["build/fex-patches/0005-windows-fex-callret-lean.patch"],
                 "note": "Default off. 1: in the ARM64EC 64-bit JIT, CALL return landing sites skip repeating the suspend doorbell test because the callee and ARM64EC exits already check it. Read when each program starts."},
@@ -1484,6 +1484,15 @@ OVERLAY = {
     "sampler-cache": {"category": "Direct3D 12", "title": "Identical samplers share one Metal sampler",
                 "kind": "bool", "default": "1", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
                 "note": "On by default. Caches up to 512 identical Metal sampler states per D3D12 device so repeated CreateSampler calls reuse the existing MTLSamplerState. 0: new sampler per call."},
+    "env.MADEIRA_SYNC_LEAN": {"category": "Wine core (ntdll)", "title": "Skip hot-path SRW, WaitOnAddress, and QPC telemetry",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/sync.c", "wine/dlls/ntdll/time.c"],
+                "note": "Default on. Drops the SRW lock history ring updates, [xp-api] WaitOnAddress/wake1/wakeAll counters, and the [xp-api-qpc] histogram on hot paths (locking semantics are unchanged). 0: restore those diagnostic counters. Read when a program starts."},
+    "env.MADEIRA_TLS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for TlsGetValue",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "Default on. Overwrites TlsGetValue's x64 entry stub in kernelbase so TLS indices below 64 are read inline in x64 JIT code instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+    "env.MADEIRA_TID_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for GetCurrentThreadId",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "On by default. Overwrites GetCurrentThreadId's x64 entry stubs in kernel32 and kernelbase with an inline TEB read (gs:[48h]) instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
 }
 
 

@@ -6897,7 +6897,7 @@ void server_init_process_done(void)
             const char *lean_env = getenv("MADEIRA_LEAN_DIAG");
             /* 1: a [power] line every 5 s (coalition GPU energy, IOReport, battery) and [power-t] (energy per thread) */
             const char *probe_env = getenv("MADEIRA_POWER_PROBE");
-            ios_lean_diag = lean_env && *lean_env && strcmp(lean_env, "0") != 0;
+            ios_lean_diag = !(lean_env && strcmp(lean_env, "0") == 0);
             ios_power_probe_on = probe_env && *probe_env && strcmp(probe_env, "0") != 0;
             if (probes < 2)
                 wine_log_write("[probes] MADEIRA_PROBES=%s: thread sampler, guest RIP profile and W-thread profiler off%s",
@@ -6905,7 +6905,8 @@ void server_init_process_done(void)
             if (ios_lean_diag)
                 wine_log_write("[lean-diag] madeira-bcd MADEIRA_LEAN_DIAG=%s: [thread-sample] bursts, guest RIP profile ([rip-profile], "
                                "[cpu-split]) and [wprof] off; [sync-census] every 20 s and [xp]/[xp-t]/[xp-api] every 250 ms / 1 s as "
-                               "before; the warmer's memory walks every ~10 min", lean_env);
+                               "before; the warmer's memory walks every ~10 min",
+                               (lean_env && *lean_env) ? lean_env : "1 (default)");
             ios_frame_stats_arm();   /* [frame]: off unless MADEIRA_FRAME_STATS is set */
             if (probes >= 2) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ios_thread_sampler_main(); });
             if (probes >= 1) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ ios_xprobe_main(); });   /* ml1128 */

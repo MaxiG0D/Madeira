@@ -100,8 +100,8 @@ arm_at = server.find("if (__sync_bool_compare_and_swap(&ios_ts_armed, 0, 1))")
 arm = server[arm_at:server.find("ios_wprof_main(); });", arm_at) + 40]
 check(arm_at > 0 and 'const char *lean_env = getenv("MADEIRA_LEAN_DIAG");' in arm,
       "MADEIRA_LEAN_DIAG is read where the samplers are armed (once a process)")
-check('ios_lean_diag = lean_env && *lean_env && strcmp(lean_env, "0") != 0;' in arm,
-      "unset, empty or 0 leaves it off")
+check('ios_lean_diag = !(lean_env && strcmp(lean_env, "0") == 0);' in arm,
+      "unset or empty defaults to on; 0 turns it off")
 # (a build may also gate each sampler on a probes level of its own: "if (probes >= N ...")
 check(re.search(r"if \((?:probes >= 2 && )?!ios_lean_diag\) dispatch_async\(dispatch_get_global_queue\(QOS_CLASS_UTILITY, 0\), "
                 r"\^\{ ios_wprof_main\(\); \}\);", arm),
@@ -221,12 +221,14 @@ if outs is None:
     check(False, "virtual_ios.c helpers compile on this host: " + err[-800:])
 else:
     r = [o[1].split() for o in outs]
-    check(r[0] == ["0", "30", "5000", "0"], "unset: sweep every 30 cycles, every mprotect_exec line logged (%s)" % r[0])
+    check(r[0] == ["1", "300", str(200 + 5), "201"], "unset (default on): sweep every 300 cycles, 200 lines then 1 in 1000 (%s)" % r[0])
     check(r[1] == ["1", "300", str(200 + 5), "201"], "MADEIRA_LEAN_DIAG=1: sweep every 300 cycles, 200 lines then 1 in 1000 (%s)" % r[1])
     check(r[2] == ["0", "30", "5000", "0"], "MADEIRA_LEAN_DIAG=0 is off (%s)" % r[2])
     check(r[3][1] == "5" and r[4][1] == "5", "MADEIRA_WARMER_SWEEP_CYCLES still wins (%s %s)" % (r[3], r[4]))
-    check(outs[1][2].count("[lean-diag] mprotect_exec: 200 calls logged") == 1 and "[lean-diag]" not in outs[0][2],
-          "the 200th call announces the thinning once, and only with the switch")
+    check(outs[0][2].count("[lean-diag] mprotect_exec: 200 calls logged") == 1
+          and outs[1][2].count("[lean-diag] mprotect_exec: 200 calls logged") == 1
+          and "[lean-diag]" not in outs[2][2],
+          "the 200th call announces the thinning once, when default-on or 1, and not when 0")
 
 # ---- the warmer's gates -------------------------------------------------------
 warm = func_body(virt, "static void *ios_pool_warmer_thread( void *arg )")

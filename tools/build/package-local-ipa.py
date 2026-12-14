@@ -38,6 +38,7 @@ OVERWRITE_PREFIXES = (
 )
 
 REBUILT_ARM64EC_DLLS = (
+    "ntdll.dll",
     "xtajit64.dll",
     "kernelbase.dll",
     "d3d9.dll",
@@ -52,6 +53,7 @@ REBUILT_ARM64EC_DLLS = (
 )
 
 REBUILT_AARCH64_DLLS = (
+    "ntdll.dll",
     "xtajit.dll",
     "kernelbase.dll",
     "d3d11.dll",

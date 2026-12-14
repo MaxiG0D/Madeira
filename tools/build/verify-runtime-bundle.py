@@ -21,6 +21,7 @@ WINDOWS_FARM_PREFIXES = (
 )
 
 REBUILT_ARM64EC_DLLS = (
+    "ntdll.dll",
     "xtajit64.dll",
     "kernelbase.dll",
     "d3d9.dll",
@@ -185,7 +186,7 @@ def verify_bundle(
             errors.append(f"uppercase Wine builtin DLL name not permitted on case-sensitive iPadOS: {rel}")
 
     x64_machines = {0x8664, 0xA641}
-    check_pe(entries, "arm64ec-windows/ntdll.dll", x64_machines, errors, must_contain=(b"tls-jit-sync",))
+    check_pe(entries, "arm64ec-windows/ntdll.dll", x64_machines, errors, must_contain=(b"tls-jit-sync", b"[tid-x64]"))
     check_pe(entries, "arm64ec-windows/wineios.drv", x64_machines, errors, must_not_contain=(WINE_BUILTIN_MARKER,))
     check_pe(entries, "arm64ec-windows/dcomp.dll", x64_machines, errors, must_contain=(WINE_BUILTIN_MARKER,))
     check_pe(entries, "arm64ec-windows/vulkan-1.dll", x64_machines, errors, must_contain=(WINE_BUILTIN_MARKER,))
