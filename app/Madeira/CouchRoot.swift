@@ -116,7 +116,14 @@ struct CouchRoot: View {
         if GOGLibrary.enabled { GOGLibrary.shared.start(); GOGLibrary.shared.reconcileSession() }
         if ItchLibrary.enabled { ItchLibrary.shared.start(); ItchLibrary.shared.reconcileSession() }
         if EALibrary.enabled { EALibrary.shared.start(); EALibrary.shared.reconcileSession() }
+        // EA's start reads its cached list only; read the editions once a run so a
+        // purchase or a changed edition reaches the couch without a pull to refresh.
+        if EALibrary.enabled, !Self.eaRefreshed {
+            Self.eaRefreshed = true
+            Task { await EALibrary.shared.refreshLibrary(interactive: false) }
+        }
     }
+    private static var eaRefreshed = false
 
     @ViewBuilder private var tabContent: some View {
         ZStack {
