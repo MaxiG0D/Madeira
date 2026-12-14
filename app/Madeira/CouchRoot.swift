@@ -28,6 +28,7 @@ struct CouchRoot: View {
     /// The standard Game details page, for what the couch page does not cover.
     @State private var details: LibraryEntry?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     private var tab: Tab { Tab(rawValue: tabRaw) ?? .home }
     private var jitProblem: JITCoordinator.ConnectionProblem? {
@@ -92,12 +93,27 @@ struct CouchRoot: View {
         .onChange(of: jit.showSetup) { _, show in if show { details = nil } }
         .onAppear {
             focus.retain()
+            startStores()
             CouchCatalog.shared.start()
             EndedSessionSurface.install(); EndedSessionSurface.hide(reason: "library-appeared")
             onboarding.presentIfNeeded()
             LogStore.shared.log("[couch] interface shown")
         }
         .onDisappear { focus.release() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { startStores() } }
+    }
+
+    /// What the standard library's store sections start when they appear: the scan of
+    /// installed Steam games, and each signed-in store's library and downloads. The
+    /// couch interface shows none of those sections, so it starts them itself.
+    private func startStores() {
+        model.refreshFlag()
+        SteamGamesModel.shared.refresh()
+        if SteamOwnedLibrary.enabled { SteamOwnedLibrary.shared.start(); SteamOwnedLibrary.shared.reconcileSession() }
+        if EpicLibrary.enabled { EpicLibrary.shared.start(); EpicLibrary.shared.reconcileSession() }
+        if GOGLibrary.enabled { GOGLibrary.shared.start(); GOGLibrary.shared.reconcileSession() }
+        if ItchLibrary.enabled { ItchLibrary.shared.start(); ItchLibrary.shared.reconcileSession() }
+        if EALibrary.enabled { EALibrary.shared.start(); EALibrary.shared.reconcileSession() }
     }
 
     @ViewBuilder private var tabContent: some View {
