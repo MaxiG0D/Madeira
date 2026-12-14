@@ -735,6 +735,9 @@ int winios_window_census(struct winios_census_window *out, int max) {
     return n;
 }
 
+static atomic_int g_presented_destroyed = 0;
+int winios_presented_windows_destroyed(void) { return atomic_load(&g_presented_destroyed); }
+
 void winios_pDestroyWindow(HWND hwnd) {
     WLOG("pDestroyWindow hwnd=%p", hwnd);
     uintptr_t pending = (uintptr_t)hwnd;
@@ -743,6 +746,7 @@ void winios_pDestroyWindow(HWND hwnd) {
     atomic_compare_exchange_strong(&g_size_game_hwnd, &pending, 0);
     winios_census_forget(hwnd);
     if (winios_forget_swapchain_hwnd(hwnd)) {   /* madeira-bcd: [swap-win] */
+        atomic_fetch_add(&g_presented_destroyed, 1);
         fprintf(stderr, "[swap-win] hwnd=%p destroyed (pDestroyWindow) while a swapchain had presented into it\n", hwnd);
         fflush(stderr);
     }

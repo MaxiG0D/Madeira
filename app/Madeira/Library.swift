@@ -1044,6 +1044,12 @@ final class LibraryModel: ObservableObject {
     /// Close Madeira is offered if the session is still up `forceCloseAfter` seconds later.
     @Published var dockGameEnded = false
     private var dockGameEndedAt: Date?
+    /// A Dock game's window closed (its own Quit) and no frame followed: the bare Wine
+    /// desktop is covered while the game and Steam wind down (LibraryHUD).
+    @Published private(set) var gameClosing = false
+    private var windowGoneAt: Date?
+    private var windowGoneFrame: UInt64 = 0
+    private var windowsDestroyed: Int32 = 0
     private var quitRequestedAt: Date?
     @Published var launching = false
     @Published var overlayFields = ["FPS", "Frame time", "RAM", "Battery"]
@@ -1716,6 +1722,7 @@ final class LibraryModel: ObservableObject {
         JITPoolMeter.reset(); smallPoolNoted = false
         quitRequested = false
  quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil
+        gameClosing = false; windowGoneAt = nil; windowsDestroyed = winios_presented_windows_destroyed()
         LibraryController.shared.configure(enabled: enabled, ownsInput: false)
         Self.sessionsThisRun += 1
         launchPresent = madeira_frame_count(); launchStarted = Date(); launchSlow = false; launchLogs = entry.liveLogs
@@ -1808,6 +1815,7 @@ final class LibraryModel: ObservableObject {
             winios_close_desktop()
             fputs("[frontend] the Dock game ended and Steam shut down; closing the desktop\n", stderr)
         }
+        watchGameWindow()
         if current != nil, !dockGameEnded, let ended = dockGameEndedAt, Date().timeIntervalSince(ended) > Self.forceCloseAfter {
             dockGameEnded = true; forceCloseOffered = true; menu = true
             sessionMessage = L("The game has closed.")
@@ -1819,6 +1827,37 @@ final class LibraryModel: ObservableObject {
             MetalBackedView.refreshDisplayMode(reason: "first-present")
         }
     }
+    /// A Dock game quit from its own menu: its window goes at once, its process and
+    /// Valve's client take up to a minute more, and the report above ends the session.
+    /// Meanwhile cover the empty desktop. A window replaced by another (a mode change)
+    /// presents again within moments, which lifts the cover.
+    private func watchGameWindow() {
+        guard current != nil, laidOutAfterFirstPresent, DockStartScreen.shared.active else { return }
+        let destroyed = winios_presented_windows_destroyed()
+        let frame = madeira_shown_frame_count()   // not Steam's hidden windows
+        if destroyed != windowsDestroyed {
+            windowsDestroyed = destroyed
+            windowGoneAt = Date(); windowGoneFrame = frame
+            return
+        }
+        guard let gone = windowGoneAt else { return }
+        if frame != windowGoneFrame {
+            windowGoneAt = nil
+            if gameClosing { gameClosing = false; fputs("[frontend] the game presents again; closing cover lifted\n", stderr) }
+            return
+        }
+        let waited = Date().timeIntervalSince(gone)
+        if !gameClosing, waited > 1.5 {
+            gameClosing = true
+            sessionMessage = L("The game has closed. Returning to the library…")
+            fputs("[frontend] the Dock game's window closed; covering the desktop until Steam shuts down\n", stderr)
+        }
+        if gameClosing, !dockGameEnded, dockGameEndedAt == nil, waited > 45 {
+            dockGameEnded = true; forceCloseOffered = true; menu = true
+            fputs("[frontend] Steam still running 45 s after the game's window closed; Close Madeira offered\n", stderr)
+        }
+    }
+
     /// `reason`: what stopped the launch, when the caller knows (the JIT pool's failure).
     /// `offerJIT`: the launch failed because no debugger is attached, so the alert
     /// offers Enable JIT instead of only reporting.
@@ -1930,6 +1969,7 @@ final class LibraryModel: ObservableObject {
         if ControlPresetsModel.enabled { controls.layoutID = savedLayout }
         current = nil; activeEntry = nil; menu = false; sessionMessage = ""
         quitRequestedAt = nil; forceCloseOffered = false; dockGameEnded = false; dockGameEndedAt = nil
+        gameClosing = false; windowGoneAt = nil; windowsDestroyed = winios_presented_windows_destroyed()
         displayMode = .fit
         LogStore.shared.setDisplayActive(true)
         launching = false; launchLogs = false; LibraryKeyboard.hide()
@@ -5664,6 +5704,16 @@ struct LibraryHUD: View {
                     // (and measured) all the same.
                     launchView(entry, geometry: geo).opacity(curtain.hidesStartingScreen ? 0 : 1)
                 }
+                if model.gameClosing && !model.startingScreen {
+                    // The game quit from its own menu: its window is gone and Steam is
+                    // winding down; the empty desktop stays hidden until the library returns.
+                    ZStack {
+                        Color.black
+                        ProgressView().tint(.white).controlSize(.large)
+                    }
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                }
                 if !model.startingScreen && model.performance { LibraryFloatingItem(isMenu: false, viewport: geo.size, insets: geo.safeAreaInsets) }
                 if model.liveLogs && !model.startingScreen { LibraryLiveLogs().frame(maxWidth: 550, maxHeight: 140).padding(.top, Self.topInset(geo) + 60).padding(.horizontal, 12).allowsHitTesting(false) }
                 if !model.sessionMessage.isEmpty && !model.startingScreen { Text(model.sessionMessage).font(.caption).padding(10).background(.regularMaterial, in: Capsule()).frame(maxWidth: .infinity).padding(.top, Self.topInset(geo) + 12).allowsHitTesting(false) }
@@ -5684,6 +5734,7 @@ struct LibraryHUD: View {
                 }
             }
             .animation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.85), value: model.menu)
+            .animation(.easeOut(duration: 0.3), value: model.gameClosing)
             .onAppear {
                 // Under the Play button's flood (LaunchCurtain): once laid out, hand the
                 // cover's frame over and let the flood gather into it. Otherwise the
