@@ -49,6 +49,13 @@
 #include <mach/thread_act.h>
 #include <mach/mach_vm.h>
 #include <servers/bootstrap.h>
+#ifdef WINE_IOS
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <sched.h>
+#include <string.h>
+#endif
 
 static mach_port_t server_mach_port;
 
@@ -545,13 +552,17 @@ int ios_real_suspend_enabled(void)
 }
 
 static unsigned int rs_holds, rs_releases, rs_hold_fail, rs_release_fail, rs_ops;
+static unsigned int rs_retries, rs_deferred_ok, rs_deferred_skip, rs_deferred_skip_log;
+static struct thread *ios_hold_deferred_thread;
 
 void ios_real_suspend_stats( const char *why )
 {
     fprintf( stderr, "[real-susp] ml730 %s: ops=%u holds=%u releases=%u "
-             "outstanding=%d hold_fail=%u release_fail=%u\n",
+             "outstanding=%d hold_fail=%u release_fail=%u "
+             "retries=%u deferred_ok=%u deferred_skip=%u\n",
              why, rs_ops, rs_holds, rs_releases,
-             (int)rs_holds - (int)rs_releases, rs_hold_fail, rs_release_fail );
+             (int)rs_holds - (int)rs_releases, rs_hold_fail, rs_release_fail,
+             rs_retries, rs_deferred_ok, rs_deferred_skip );
 }
 
 static void rs_tick(void)
@@ -578,32 +589,253 @@ static int rs_flag_ok( struct thread *thread, const char *who )
     return 0;
 }
 
+/* Lock-safe persistent Mach holds (ml730 safety guard):
+ * Freezing a thread with thread_suspend() while it holds a FEX lock
+ * (CodeInvalidationMutex, LookupCache::Lock, CodeBufferWriteMutex), executes
+ * inside FEX's ARM64EC module, or executes inside shared-process host Mach-O
+ * code (libsystem_malloc, dyld, libobjc, pthread, libc, Madeira host runtime)
+ * deadlocks the suspender (and wineserver) if any of them later needs that
+ * lock. Retry with bounded backoff (~31 ms) until the target is safe; if it
+ * still holds a lock (e.g. blocked waiting on wineserver), skip the persistent
+ * hold rather than freezing the process. */
+#define IOS_TEB_FEX_UNPUB_OFF   0x16d0
+#define IOS_RS_MAX_ATTEMPTS     118
+#define IOS_RS_MAX_RANGES       32
+
+enum {
+    IOS_RS_SAFE = 0,
+    IOS_RS_UNSAFE_FEX_LOCK = 1,
+    IOS_RS_UNSAFE_FEX_PC = 2,
+    IOS_RS_UNSAFE_HOST_PC = 3,
+};
+
+extern int ios_jit_pool_pc_is_fex( uintptr_t pc ) __attribute__((weak));
+
+int ios_thread_mach_hold( struct thread *thread );
+
+static struct {
+    uint64_t start;
+    uint64_t end;
+} ios_rs_unsafe_ranges[IOS_RS_MAX_RANGES];
+static int ios_rs_unsafe_range_count;
+
+/* Cache __TEXT ranges for our own Mach-O (Madeira / Madeira.debug.dylib) and
+ * shared-process Apple runtime libraries. MUST only run before any
+ * thread_suspend() so dyld/dladdr locks are never touched while a target
+ * thread is halted. */
+static void ios_rs_init_unsafe_ranges(void)
+{
+    static int inited = 0;
+    Dl_info dli;
+    const void *self_base;
+    uint32_t idx, image_count;
+
+    if (inited) return;
+    inited = 1;
+
+    self_base = dladdr( (const void *)&ios_thread_mach_hold, &dli ) ? dli.dli_fbase : NULL;
+    image_count = _dyld_image_count();
+
+    for (idx = 0; idx < image_count && ios_rs_unsafe_range_count < IOS_RS_MAX_RANGES; idx++)
+    {
+        const struct mach_header *mh = _dyld_get_image_header( idx );
+        const char *name;
+        const char *base;
+        int match;
+
+        if (!mh || mh->magic != MH_MAGIC_64) continue;
+        name = _dyld_get_image_name( idx );
+        base = name ? strrchr( name, '/' ) : NULL;
+        base = base ? base + 1 : name;
+
+        match = (self_base && (const void *)mh == self_base);
+        if (!match && base)
+        {
+            static const char *const unsafe_libs[] = {
+                "libsystem_malloc.dylib",
+                "dyld",
+                "libdyld.dylib",
+                "libobjc.A.dylib",
+                "libsystem_pthread.dylib",
+                "libsystem_platform.dylib",
+                "libsystem_c.dylib",
+            };
+            size_t k;
+            for (k = 0; k < sizeof(unsafe_libs) / sizeof(unsafe_libs[0]); k++)
+            {
+                if (strcmp( base, unsafe_libs[k] ) == 0)
+                {
+                    match = 1;
+                    break;
+                }
+            }
+        }
+        if (!match) continue;
+
+        {
+            const struct mach_header_64 *mh64 = (const struct mach_header_64 *)mh;
+            intptr_t slide = _dyld_get_image_vmaddr_slide( idx );
+            const uint8_t *lc_ptr = (const uint8_t *)(mh64 + 1);
+            const uint8_t *lc_end = lc_ptr + mh64->sizeofcmds;
+            uint32_t c;
+
+            for (c = 0; c < mh64->ncmds && lc_ptr + sizeof(struct load_command) <= lc_end; c++)
+            {
+                const struct load_command *lc = (const struct load_command *)lc_ptr;
+                if (lc->cmdsize < sizeof(*lc) || lc_ptr + lc->cmdsize > lc_end) break;
+                if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64))
+                {
+                    const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+                    if (strncmp( seg->segname, SEG_TEXT, 16 ) == 0 && seg->vmsize)
+                    {
+                        uint64_t start = (uint64_t)((int64_t)seg->vmaddr + (int64_t)slide);
+                        uint64_t end   = start + seg->vmsize;
+                        ios_rs_unsafe_ranges[ios_rs_unsafe_range_count].start = start;
+                        ios_rs_unsafe_ranges[ios_rs_unsafe_range_count].end   = end;
+                        ios_rs_unsafe_range_count++;
+                        break;
+                    }
+                }
+                lc_ptr += lc->cmdsize;
+            }
+        }
+    }
+}
+
+/* Lock-free safety predicate checked while the target thread is momentarily
+ * halted. Returns IOS_RS_SAFE (0) or a nonzero reason code. */
+static int ios_rs_check_unsafe( struct thread *thread, uint64_t pc, uint64_t *stamp_out )
+{
+    uint64_t stamps[7];
+    int i;
+
+    if (stamp_out) *stamp_out = 0;
+
+    if (thread->teb && ios_safe_read( (uint64_t)thread->teb + IOS_TEB_FEX_UNPUB_OFF,
+                                       stamps, sizeof(stamps) ))
+    {
+        /* +0x16d0 unpub-compile depth; skip +0x16d8/+0x16e0 (permanent rpmalloc
+         * breadcrumbs); +0x16e8 CodeBufferWriteMutex; +0x16f0/+0x16f4 WPM
+         * shared/write depth; +0x16f8 WPM shared mutex; +0x1700 byte 0
+         * BTCpu64NotifyReadFile. */
+        uint64_t s0 = stamps[0];
+        uint64_t s3 = stamps[3];
+        uint64_t s4 = stamps[4];
+        uint64_t s5 = stamps[5];
+        uint64_t s6 = stamps[6] & 0xffULL;
+        uint64_t hit = s0 ? s0 : (s3 ? s3 : (s4 ? s4 : (s5 ? s5 : s6)));
+        if (hit)
+        {
+            if (stamp_out) *stamp_out = hit;
+            return IOS_RS_UNSAFE_FEX_LOCK;
+        }
+    }
+
+    if (pc && &ios_jit_pool_pc_is_fex && ios_jit_pool_pc_is_fex( (uintptr_t)pc ))
+        return IOS_RS_UNSAFE_FEX_PC;
+
+    if (pc)
+    {
+        for (i = 0; i < ios_rs_unsafe_range_count; i++)
+        {
+            if (pc >= ios_rs_unsafe_ranges[i].start && pc < ios_rs_unsafe_ranges[i].end)
+                return IOS_RS_UNSAFE_HOST_PC;
+        }
+    }
+
+    return IOS_RS_SAFE;
+}
+
+static void ios_rs_backoff( int attempt )
+{
+    if (attempt < 8)       sched_yield();
+    else if (attempt < 28) usleep( 50 );
+    else if (attempt < 78) usleep( 200 );
+    else                   usleep( 500 );
+}
+
 /* Apply ONE persistent Mach hold. Idempotent per thread. */
 int ios_thread_mach_hold( struct thread *thread )
 {
     mach_msg_type_name_t type;
     mach_port_t port;
     kern_return_t kr;
+    int attempt;
 
     rs_tick();
-    if (!ios_real_suspend_enabled()) return 0;
-    if (!rs_flag_ok( thread, "hold" )) return 0;
-    if (thread->ios_mach_suspended) return 1;          /* nested: counter only */
+    if (!ios_real_suspend_enabled())
+    {
+        if (ios_hold_deferred_thread == thread) ios_hold_deferred_thread = NULL;
+        return 0;
+    }
+    if (!rs_flag_ok( thread, "hold" ))
+    {
+        if (ios_hold_deferred_thread == thread) ios_hold_deferred_thread = NULL;
+        return 0;
+    }
+    if (thread->ios_mach_suspended)
+    {
+        if (ios_hold_deferred_thread == thread) ios_hold_deferred_thread = NULL;
+        return 1;          /* nested: counter only */
+    }
+    if (ios_hold_deferred_thread)
+    {
+        struct thread *deferred = ios_hold_deferred_thread;
+        ios_hold_deferred_thread = NULL;
+        if (deferred == thread) return 0;
+    }
     if (thread->unix_pid == -1 || thread->unix_tid == (unsigned int)-1) return 0;
+
+    ios_rs_init_unsafe_ranges();
+
     if (mach_port_extract_right( mach_task_self(), thread->unix_tid,
                                  MACH_MSG_TYPE_COPY_SEND, &port, &type ))
         return 0;
-    kr = thread_suspend( port );
-    mach_port_deallocate( mach_task_self(), port );
-    if (kr)
+
+    for (attempt = 0; ; attempt++)
     {
-        if (rs_hold_fail++ < 16)
-            fprintf( stderr, "[real-susp] ml730 HOLD FAILED tid=%04x kr=%d\n", thread->id, kr );
+        arm_thread_state64_t arm;
+        mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+        uint64_t pc = 0, stamp = 0;
+        int reason;
+
+        kr = thread_suspend( port );
+        if (kr)
+        {
+            mach_port_deallocate( mach_task_self(), port );
+            if (rs_hold_fail++ < 16)
+                fprintf( stderr, "[real-susp] ml730 HOLD FAILED tid=%04x kr=%d\n", thread->id, kr );
+            return 0;
+        }
+
+        if (!thread_get_state( port, ARM_THREAD_STATE64, (thread_state_t)&arm, &count ))
+            pc = arm.__pc;
+
+        reason = ios_rs_check_unsafe( thread, pc, &stamp );
+        if (reason == IOS_RS_SAFE)
+        {
+            mach_port_deallocate( mach_task_self(), port );
+            thread->ios_mach_suspended = 1;
+            rs_holds++;
+            if (attempt > 0) rs_deferred_ok++;
+            return 1;
+        }
+
+        thread_resume( port );
+        if (attempt < IOS_RS_MAX_ATTEMPTS)
+        {
+            rs_retries++;
+            ios_rs_backoff( attempt );
+            continue;
+        }
+
+        mach_port_deallocate( mach_task_self(), port );
+        rs_deferred_skip++;
+        if (rs_deferred_skip_log++ < 16)
+            fprintf( stderr, "[real-susp] ml730 DEFERRED-SKIP hold tid=%04x reason=%d pc=%p fex=%p attempts=%d\n",
+                     thread->id, reason, (void *)(uintptr_t)pc, (void *)(uintptr_t)stamp, attempt + 1 );
         return 0;
     }
-    thread->ios_mach_suspended = 1;
-    rs_holds++;
-    return 1;
 }
 
 /* Release the one persistent Mach hold, if we hold it. */
@@ -925,16 +1157,49 @@ int ios_fill_thread_context( struct thread *thread,
     mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
     kern_return_t kr;
     int have_native = 0;
+    int want_hold, hold_safe = 1, hold_reason = IOS_RS_SAFE, attempt = 0;
+    uint64_t hold_pc = 0, hold_stamp = 0;
+
+    ios_hold_deferred_thread = NULL;
 
     if (thread->unix_pid == -1 || thread->unix_tid == (unsigned int)-1) return 0;
+
+    want_hold = (ios_pending_persistent_hold == thread && ios_real_suspend_enabled() &&
+                 rs_flag_ok( thread, "capture" ) && !thread->ios_mach_suspended);
+    if (want_hold) ios_rs_init_unsafe_ranges();
+
     if (mach_port_extract_right( mach_task_self(), thread->unix_tid,
                                  MACH_MSG_TYPE_COPY_SEND, &port, &type ))
         return 0;
 
-    if (thread_suspend( port )) { mach_port_deallocate( mach_task_self(), port ); return 0; }
+    for (attempt = 0; ; attempt++)
+    {
+        if (thread_suspend( port )) { mach_port_deallocate( mach_task_self(), port ); return 0; }
 
-    /* --- native ARM64 context --- */
-    kr = thread_get_state( port, ARM_THREAD_STATE64, (thread_state_t)&arm, &count );
+        /* --- native ARM64 context --- */
+        count = ARM_THREAD_STATE64_COUNT;
+        kr = thread_get_state( port, ARM_THREAD_STATE64, (thread_state_t)&arm, &count );
+        if (want_hold)
+        {
+            uint64_t pc = !kr ? arm.__pc : 0;
+            hold_reason = ios_rs_check_unsafe( thread, pc, &hold_stamp );
+            if (hold_reason != IOS_RS_SAFE)
+            {
+                if (attempt < IOS_RS_MAX_ATTEMPTS)
+                {
+                    thread_resume( port );
+                    rs_retries++;
+                    ios_rs_backoff( attempt );
+                    continue;
+                }
+                hold_pc = pc;
+                hold_safe = 0;
+                break;
+            }
+        }
+        break;
+    }
+
     if (!kr)
     {
         unsigned int i;
@@ -1119,6 +1384,38 @@ int ios_fill_thread_context( struct thread *thread,
         }
     }
 
+    /* ml730: if this capture IS the first logical suspend, keep the halt we
+     * already have instead of resuming and re-suspending -- that window is
+     * exactly where the target would leave its blocking region. A snapshot-only
+     * capture (ios_pending_persistent_hold == NULL) resumes as it always did,
+     * and never releases a hold established by an earlier suspend. */
+    if (want_hold && hold_safe)
+    {
+        thread->ios_mach_suspended = 1;   /* inherit THIS thread_suspend(): do not resume */
+        rs_holds++;
+        if (attempt > 0) rs_deferred_ok++;
+    }
+    else
+    {
+        /* Drop only the momentary halt taken at entry. If a persistent hold was
+         * established earlier its own thread_suspend() is still outstanding, so
+         * the target stays stopped -- Mach suspend counts nest. */
+        thread_resume( port );
+        if (want_hold && !hold_safe)
+        {
+            ios_hold_deferred_thread = thread;
+            rs_deferred_skip++;
+        }
+    }
+    mach_port_deallocate( mach_task_self(), port );
+
+    if (want_hold && !hold_safe && rs_deferred_skip_log++ < 16)
+    {
+        fprintf( stderr, "[real-susp] ml730 DEFERRED-SKIP capture tid=%04x reason=%d pc=%p fex=%p attempts=%d\n",
+                 thread->id, hold_reason, (void *)(uintptr_t)hold_pc,
+                 (void *)(uintptr_t)hold_stamp, attempt + 1 );
+    }
+
     /* ml715: BOTH VIEWS OF THE SAME THREAD, SIDE BY SIDE.
      *
      * We capture a native ARM64 context AND the guest x86-64 context out of
@@ -1147,26 +1444,6 @@ int ios_fill_thread_context( struct thread *thread,
                      (void *)(uintptr_t)(wow ? wow->ctl.x86_64_regs.rsp : 0),
                      have_native );
     }
-
-    /* ml730: if this capture IS the first logical suspend, keep the halt we
-     * already have instead of resuming and re-suspending -- that window is
-     * exactly where the target would leave its blocking region. A snapshot-only
-     * capture (ios_pending_persistent_hold == NULL) resumes as it always did,
-     * and never releases a hold established by an earlier suspend. */
-    if (ios_pending_persistent_hold == thread && ios_real_suspend_enabled() &&
-        rs_flag_ok( thread, "capture" ) && !thread->ios_mach_suspended)
-    {
-        thread->ios_mach_suspended = 1;   /* inherit THIS thread_suspend(): do not resume */
-        rs_holds++;
-    }
-    else
-    {
-        /* Drop only the momentary halt taken at entry. If a persistent hold was
-         * established earlier its own thread_suspend() is still outstanding, so
-         * the target stays stopped -- Mach suspend counts nest. */
-        thread_resume( port );
-    }
-    mach_port_deallocate( mach_task_self(), port );
 
     return have_native;
 }

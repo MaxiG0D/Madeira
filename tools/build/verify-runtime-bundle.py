@@ -41,7 +41,9 @@ APP_MARKERS = (
     b"env.MADEIRA_VA_FAST_SCAN",
     b"env.MADEIRA_BUILTIN_VPN",
     b"env.MADEIRA_AUTO_JIT",
-    b"Default 1024",
+    b"Default 2048",
+    b"env.MADEIRA_QPC_X64",
+    b"env.MADEIRA_SRW_X64",
 )
 
 
@@ -186,7 +188,13 @@ def verify_bundle(
             errors.append(f"uppercase Wine builtin DLL name not permitted on case-sensitive iPadOS: {rel}")
 
     x64_machines = {0x8664, 0xA641}
-    check_pe(entries, "arm64ec-windows/ntdll.dll", x64_machines, errors, must_contain=(b"tls-jit-sync", b"[tid-x64]"))
+    check_pe(
+        entries,
+        "arm64ec-windows/ntdll.dll",
+        x64_machines,
+        errors,
+        must_contain=(b"tls-jit-sync", b"[tid-x64]", b"[qpc-x64]", b"[srw-x64]"),
+    )
     check_pe(entries, "arm64ec-windows/wineios.drv", x64_machines, errors, must_not_contain=(WINE_BUILTIN_MARKER,))
     check_pe(entries, "arm64ec-windows/dcomp.dll", x64_machines, errors, must_contain=(WINE_BUILTIN_MARKER,))
     check_pe(entries, "arm64ec-windows/vulkan-1.dll", x64_machines, errors, must_contain=(WINE_BUILTIN_MARKER,))
@@ -213,7 +221,7 @@ def verify_bundle(
         "arm64ec-windows/d3d11.dll",
         x64_machines,
         errors,
-        must_contain=(b"DXMT_DYN_KEEP", b"[dyn-keep]"),
+        must_contain=(b"DXMT_DYN_KEEP", b"[dyn-keep]", b"[clear-store]"),
     )
     for name in ("d3d9.dll", "d3d10core.dll", "dxgi.dll", "nvapi64.dll", "winemetal.dll"):
         check_pe(entries, f"arm64ec-windows/{name}", x64_machines, errors)

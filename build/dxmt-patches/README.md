@@ -12,7 +12,7 @@ patch that is already applied, and `apply.sh --revert` takes them out. The
 | Patch | What it fixes |
 |---|---|
 | `0001-d3d9-index-range-per-draw.patch` | A 32-bit Direct3D 9 indexed draw copies only the index bytes it reads, instead of the whole index buffer before every draw after a lock (Call of Duty: Black Ops drew at 2 to 20 FPS). `env.MADEIRA_D3D9_INDEX_RANGE = 0` goes back to the whole copy. Checked by `tests/host/check-d3d9-index-range.py` |
-| `0002-dxmt-dynamic-keep-default.patch` | Defaults `DXMT_DYN_KEEP` to `1024` (bounded by `DXMT_DYN_KEEP_KB`, default `4096`) instead of `0`, so hot dynamic constant/vertex buffers retain retired `MTLBuffer` names instead of trimming to 64 and walking the full FIFO every allocate. `env.DXMT_DYN_KEEP = 0` goes back to the 64-entry trim and O(depth) census walk. Checked by `tests/host/check-dxmt-dyn-keep.py` |
+| `0002-dxmt-dynamic-keep-default.patch` | Defaults `DXMT_DYN_KEEP` to `2048` and `DXMT_DYN_KEEP_KB` to `16384` (up to 256× 64 KB or 2048× <=8 KB buffers) instead of `0`, so hot dynamic constant/vertex buffers retain retired `MTLBuffer` names instead of trimming to 64 and walking the full FIFO every allocate. `env.DXMT_DYN_KEEP = 0` goes back to the 64-entry trim and O(depth) census walk. Checked by `tests/host/check-dxmt-dyn-keep.py` |
 | `0003-winemetal-heap-untracked.patch` | `madeira.cfg` `heap-untracked = 1` sets `MTLResourceHazardTrackingModeUntracked` on placement heaps. |
 | `0004-winemetal-framegen-live.patch` | Live MetalFX frame-generation controls, GPU busy guard (`env.MADEIRA_FRAMEGEN_GPU_GUARD`), measurement toggle, and status/session reset (`madeira_fgl_*`) in `winemetal_unix.c`. |
 | `0005-winemetal-present-fx.patch` | Native MetalFX upscaling on presentation (`env.MADEIRA_PRESENT_FX`, `env.MADEIRA_PFX_UPSCALE`, `MadeiraCtl` op 30, `madeira_pfx_*`) in `winemetal_unix.c`. |
@@ -20,6 +20,8 @@ patch that is already applied, and `apply.sh --revert` takes them out. The
 | `0007-winemetal-vt-interp.patch` | Opt-in Apple VideoToolbox low-latency frame interpolation (`env.MADEIRA_VT_INTERP`, `madeira_vti_*`) on iOS 26+ in `winemetal_unix.c`. |
 | `0008-dxmt-lsfg-d3d11-bridge.patch` | Opt-in Lossless Scaling frame generation passes (`d3d11_lsfg.hpp`, `d3d11_swapchain.cpp`) and Direct3D 12 compute bridge (`d3d11_lsfg_bridge.cpp`, `d3d11_fence.*`, `d3d11.def`, `meson.build`) active only when `MADEIRA_LSFG_CTL` / `MADEIRA_LSFG` is set. |
 | `0009-airconv-tessellation-metal-atomic.patch` | Uses standard `atomic_fetch_add_explicit((threadgroup atomic_int *)out_count, ...)` in `src/airconv/shaders/air_tessellation.metal` for Xcode 27.2+ Metal toolchain compatibility (emits identical `@air.atomic.local.add.s.i32`). |
+| `0010-dxmt-clear-discard-store-opt.patch` | Defaults `DXMT_CLEAR_DISCARD_STORE` on across all architectures (`=0` disables) and extends dead-store elimination (`WMTStoreActionDontCare`) across `Render -> Clear(folded) -> Render` boundaries for color, depth, and stencil. Checked by `tests/host/check-dxmt-clear-discard-store.py`. |
+| `0011-dxmt-bc-diag-native-gate.patch` | Skips `BCCensusRecord`, `BCCensusRecordSRV`, `BCCensusRecordOp`, and periodic `[bc-stream]` logging (`BCStreamReport`) when Metal reports native `supportsBCTextureCompression` (set `DXMT_BC_DIAG=1` to re-enable on native-BC devices). Checked by `tests/host/check-dxmt-bc-diag-gate.py`. |
 
 A patch must apply on the current `dxmt` pin. When the pin moves, rebase the
 patches onto it (or drop a patch the new pin already covers).

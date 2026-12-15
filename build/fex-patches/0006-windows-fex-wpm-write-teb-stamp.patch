@@ -1,0 +1,36 @@
+FEXCore/WritePriorityMutex: stamp exclusive write-hold depth in TEB+0x16f4
+
+NoteReadAcquired()/NoteReadReleased() already stamp TEB+0x16f0 (shared depth)
+and TEB+0x16f8 (mutex address), whereas NoteWriteAcquired()/NoteWriteReleased()
+did not stamp the TEB. Stamp the unused upper 32 bits of TEB.Instrumentation[7]
+(+0x16f4) with the exclusive write-hold depth so wineserver real-suspend checks
+can see direct exclusive CodeInvalidationMutex/LookupCache holds even when a
+thread is blocked inside a syscall.
+
+diff --git a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+--- a/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
++++ b/FEXCore/include/FEXCore/Utils/WritePriorityMutex.h
+@@ -616,6 +616,9 @@ private:
+     OwnerTeb = Teb;
+     OwnerTid = Teb ? *reinterpret_cast<uint32_t*>(Teb + 0x48) : 0;
+     OwnerDepth++;
++    if (Teb) {
++      ++*reinterpret_cast<uint32_t*>(Teb + 0x16f4);
++    }
+     uint64_t Ra[4] {};
+     IosFrameReturnAddresses(Ra);
+     for (size_t i = 0; i < 4; i++) {
+@@ -642,6 +645,13 @@ private:
+       }
+       OwnerWriteNest = 0;
+     }
++    const uint64_t Teb = IosSelfTeb();
++    if (Teb) {
++      auto* WriteDepth = reinterpret_cast<uint32_t*>(Teb + 0x16f4);
++      if (*WriteDepth) {
++        --*WriteDepth;
++      }
++    }
+     OwnerTeb = 0;
+     OwnerTid = 0;
+   }

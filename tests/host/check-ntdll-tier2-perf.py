@@ -398,7 +398,7 @@ def check_sources_and_binary() -> None:
     assert "tid_get_x64[]" in fp
     assert 'flag( L"MADEIRA_TID_X64", TRUE )' in fp
     assert 'flag( L"MADEIRA_TLS_X64", TRUE )' in fp
-    assert 'flag( L"MADEIRA_CS_X64", false )' in fp
+    assert 'flag( L"MADEIRA_CS_X64", TRUE )' in fp
     assert 'ERR( "[tid-x64] v1' in fp
 
     tm = (ROOT / "wine/dlls/ntdll/time.c").read_text(encoding="utf-8")

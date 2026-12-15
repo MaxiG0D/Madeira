@@ -1,13 +1,13 @@
 diff --git a/src/dxmt/dxmt_dynamic.cpp b/src/dxmt/dxmt_dynamic.cpp
-index a8e0e1d..d554d1b 100644
+index a8e0e1d..dff1beb 100644
 --- a/src/dxmt/dxmt_dynamic.cpp
 +++ b/src/dxmt/dxmt_dynamic.cpp
-@@ -9,16 +9,16 @@
+@@ -9,18 +9,18 @@
  
  namespace dxmt {
  
 -/* DXMT_DYN_KEEP = <entries>, default unset/0 = off.
-+/* DXMT_DYN_KEEP = <entries>, default unset = 1024; 0 = off.
++/* DXMT_DYN_KEEP = <entries>, default unset = 2048; 0 = off.
   *
 - * Off, a DynamicBuffer keeps at most DYN_KEEP_ELIGIBLE (64) retired names. A constant
 - * buffer that the game renames once per draw (Dark Souls III: ~600 draws a frame)
@@ -23,16 +23,29 @@ index a8e0e1d..d554d1b 100644
 + * each a newBuffer plus a release on the game's own render threads.
   *
 - * On, an instance keeps up to max(64, min(DXMT_DYN_KEEP, DXMT_DYN_KEEP_KB*1024/length))
-+ * On (default 1024), an instance keeps up to max(64, min(DXMT_DYN_KEEP, DXMT_DYN_KEEP_KB*1024/length))
-  * retired names (DXMT_DYN_KEEP_KB default 4096): a 256-byte constant buffer keeps up to
-  * DXMT_DYN_KEEP, a 64 KB buffer still 64. The O(depth) census walk (ml681 per-instance
+- * retired names (DXMT_DYN_KEEP_KB default 4096): a 256-byte constant buffer keeps up to
+- * DXMT_DYN_KEEP, a 64 KB buffer still 64. The O(depth) census walk (ml681 per-instance
++ * On (default 2048), an instance keeps up to max(64, min(DXMT_DYN_KEEP, DXMT_DYN_KEEP_KB*1024/length))
++ * retired names (DXMT_DYN_KEEP_KB default 16384): a <=8 KB buffer keeps up to
++ * DXMT_DYN_KEEP, a 64 KB buffer keeps 256, and larger buffers scale down to 64. The O(depth) census walk (ml681 per-instance
   * statistics) is skipped in this mode -- with ~1000 retained names it would cost more
+  * than it measures; [dyn-census] then shows stale per-instance rows, [trim] and
+  * "dynamic recycle" totals stay exact. */
 @@ -28,7 +28,7 @@ static uint32_t
  dynKeepFor(uint64_t length) {
    static const uint32_t keep_n = [] {
      const std::string v = env::getEnvVar("DXMT_DYN_KEEP");
 -    long n = v.empty() ? 0 : std::strtol(v.c_str(), nullptr, 0);
-+    long n = v.empty() ? 1024 : std::strtol(v.c_str(), nullptr, 0);
++    long n = v.empty() ? 2048 : std::strtol(v.c_str(), nullptr, 0);
      if (n < 0) n = 0;
      if (n > 65536) n = 65536;
      if (n)
+@@ -37,7 +37,7 @@ dynKeepFor(uint64_t length) {
+   }();
+   static const uint64_t budget = [] {
+     const std::string v = env::getEnvVar("DXMT_DYN_KEEP_KB");
+-    long kb = v.empty() ? 4096 : std::strtol(v.c_str(), nullptr, 0);
++    long kb = v.empty() ? 16384 : std::strtol(v.c_str(), nullptr, 0);
+     if (kb < 0) kb = 0;
+     return (uint64_t)kb * 1024;
+   }();

@@ -1101,13 +1101,33 @@ OVERLAY = {
     # DXMT DynamicBuffer retired-name keep policy (dxmt, build/dxmt-patches/0002-dxmt-dynamic-keep-default.patch).
     "env.DXMT_DYN_KEEP": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Retained retired names per dynamic buffer",
-                "kind": "int", "default": "1024",
+                "kind": "int", "default": "2048",
                 "sources": ["dxmt/src/dxmt/dxmt_dynamic.cpp"],
-                "note": "Default 1024 (bounded per buffer by DXMT_DYN_KEEP_KB, default 4096 KB; minimum 64). "
+                "note": "Default 2048 (bounded per buffer by DXMT_DYN_KEEP_KB, default 16384 KB; minimum 64). "
                         "Keeps retired Metal buffer allocations for hot dynamic constant/vertex buffers instead of "
                         "trimming back to 64 every time the GPU catches up, avoiding thousands of fresh MTLBuffer "
                         "allocations per second and the O(depth) census walk. 0: legacy 64-entry trim and per-instance "
                         "census. Read once per program."},
+    "env.DXMT_DYN_KEEP_KB": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Per-buffer memory budget for retired dynamic buffers (KB)",
+                "kind": "int", "default": "16384",
+                "sources": ["dxmt/src/dxmt/dxmt_dynamic.cpp"],
+                "note": "Default 16384 KB (16 MB cap per DynamicBuffer; minimum 64 allocations). "
+                        "Caps total retired Metal allocation bytes kept by DXMT_DYN_KEEP. Read once per program."},
+    "env.DXMT_CLEAR_DISCARD_STORE": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Discard dead render-target stores before folded clears and full-target clear passes",
+                "kind": "bool", "default": "1",
+                "sources": ["dxmt/src/dxmt/dxmt_context.cpp", "build/dxmt-patches/0010-dxmt-clear-discard-store-opt.patch"],
+                "note": "Default 1 (all architectures: both 32-bit and 64-bit). Drops redundant Metal color/depth/stencil "
+                        "stores when a preceding render pass is overwritten by a subsequent Render -> Clear or "
+                        "Clear-folded full-target Render pass (storeAction DontCare). 0: keep redundant stores."},
+    "env.DXMT_BC_DIAG": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Enable BC format census and [bc-stream] logging on native-BC GPUs",
+                "kind": "bool", "default": "0",
+                "sources": ["build/dxmt-patches/0011-dxmt-bc-diag-native-gate.patch"],
+                "note": "Default 0 on GPUs with hardware BC support (M1/M2/M3/M4/M5): skips per-resource and "
+                        "per-UpdateSubresource/CopyResource BC diagnostic counters and periodic [bc-stream] logs. "
+                        "1: re-enable BC diagnostics on native-BC devices (always active when supportsBCTextureCompression is false)."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
@@ -1487,12 +1507,21 @@ OVERLAY = {
     "env.MADEIRA_SYNC_LEAN": {"category": "Wine core (ntdll)", "title": "Skip hot-path SRW, WaitOnAddress, and QPC telemetry",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/sync.c", "wine/dlls/ntdll/time.c"],
                 "note": "Default on. Drops the SRW lock history ring updates, [xp-api] WaitOnAddress/wake1/wakeAll counters, and the [xp-api-qpc] histogram on hot paths (locking semantics are unchanged). 0: restore those diagnostic counters. Read when a program starts."},
+    "env.MADEIRA_CS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for critical sections",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "Default on. Uncontended and recursive EnterCriticalSection, LeaveCriticalSection, and TryEnterCriticalSection stay inline in x64 JIT code instead of crossing into ARM64EC; contention and wakes still go to Wine's EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
     "env.MADEIRA_TLS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for TlsGetValue",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
                 "note": "Default on. Overwrites TlsGetValue's x64 entry stub in kernelbase so TLS indices below 64 are read inline in x64 JIT code instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
     "env.MADEIRA_TID_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for GetCurrentThreadId",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
                 "note": "On by default. Overwrites GetCurrentThreadId's x64 entry stubs in kernel32 and kernelbase with an inline TEB read (gs:[48h]) instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+    "env.MADEIRA_QPC_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for QueryPerformanceCounter",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c", "wine/dlls/ntdll/time.c"],
+                "note": "Default on. Computes 100 ns QPC ticks inline in x64 JIT code (rdtscp >> tsc_shift on 24 MHz Apple Silicon + calibrated 1s offset window) instead of crossing into ARM64EC RtlQueryPerformanceCounter; automatically falls back on >= 1s sync boundary or when MADEIRA_SYNC_LEAN=0. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+    "env.MADEIRA_SRW_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for exclusive and shared SRW locks",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c", "wine/dlls/ntdll/sync.c"],
+                "note": "Default on (requires MADEIRA_SYNC_LEAN=1). Overwrites ntdll's RtlAcquire/Release/TryAcquireSRWLockExclusive and RtlAcquire/Release/TryAcquireSRWLockShared x64 FFS entries so uncontended exclusive and shared acquire/release/try stay inline in x64 JIT code while contended/waiter paths tail-call ARM64EC. Automatically skipped when MADEIRA_SYNC_LEAN=0 so SRW history ring stays active. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
 }
 
 

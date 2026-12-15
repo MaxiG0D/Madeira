@@ -16,6 +16,8 @@ These patches are for Madeira only and are not to be sent to FEX-Emu.
 | `0003-windows-arm64ec-alias-pool-direct-map.patch` | O(1) direct-mapped JIT-pool fast-out (`IosAliasPoolDirect`) for already-relocated COM/C++ vtable targets in `ExitFunctionECJit` / `ExitFunctionSuspendResumePoint`, `IosJitTranslate`, and `IosJitReverseTranslate` |
 | `0004-windows-fex-section-skip.patch` | Skip FEX code invalidation on non-executable unmapped sections (default on; `MADEIRA_FEX_SECTION_SKIP=0` to disable; upstream `willfaust/FEX#40`) |
 | `0005-windows-fex-callret-lean.patch` | Omit redundant suspend doorbell check on direct guest `CALL` return entry points (`MADEIRA_FEX_CALLRET_LEAN=1`, opt-in; Porthole 0143) |
+| `0006-windows-fex-wpm-write-teb-stamp.patch` | Stamp exclusive `WritePriorityMutex` write-hold depth in `TEB+0x16f4` so wineserver real-suspend checks observe exclusive FEX locks |
+| `0007-windows-fex-l1-xor-hash.patch` | XOR-fold upper guest RIP bits (`Address ^ (Address >> 17)`) into FEX L1 LookupCache index across C++ and ARM64 JIT/Dispatcher probes to avoid direct-mapped modulo-2MB aliasing misses |
 
 A patch must apply on the current FEX pin. When the pin moves, rebase the
 patches onto it (or drop a patch the new pin already covers).
