@@ -1,0 +1,151 @@
+d3d11: escalating yield/sleep backoff on stalled D3D11_QUERY_EVENT polls (DXMT_EVENT_QUERY_BACKOFF=1)
+
+After kEventStallThreshold (64) unsignaled GetData() polls on an event/timestamp
+query, emit Stall once to force Flush(), then escalate through 16 StallYield polls
+(SwitchToThread/yield) and StallSleep polls (100 us NtDelayExecution) outside any
+device mutex while skipping redundant Flush() calls when no dirty ops are queued.
+Set DXMT_EVENT_QUERY_BACKOFF=0 to restore legacy busy-poll Flush behavior.
+
+diff --git a/src/d3d11/d3d11_context_imm.cpp b/src/d3d11/d3d11_context_imm.cpp
+index 0635a0d..74653e5 100644
+--- a/src/d3d11/d3d11_context_imm.cpp
++++ b/src/d3d11/d3d11_context_imm.cpp
+@@ -6,8 +6,40 @@
+ #include "d3d11_context_impl.cpp"
+ #include "dxmt_context.hpp"
+ #include "dxmt_staging.hpp"
++#include "util_env.hpp"
+ 
+ namespace dxmt {
++static bool
++DXMTEventQueryBackoffEnabled() {
++  static const bool enabled = [] {
++    const std::string v = env::getEnvVar("DXMT_EVENT_QUERY_BACKOFF");
++    const bool on = v != "0";
++    if (on)
++      Logger::info("[event-backoff] enabled (DXMT_EVENT_QUERY_BACKOFF=0 disables)");
++    else
++      Logger::info("[event-backoff] disabled (DXMT_EVENT_QUERY_BACKOFF=0)");
++    return on;
++  }();
++  return enabled;
++}
++
++static void
++DXMTEventQueryShortSleep() {
++#if defined(_WIN32) && !defined(DXMT_NATIVE) && !defined(DXMT_MADEIRA)
++  using PFN_NtDelayExecution = LONG(WINAPI *)(BOOLEAN, PLARGE_INTEGER);
++  static const PFN_NtDelayExecution fn_delay = []() -> PFN_NtDelayExecution {
++    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
++    return ntdll ? reinterpret_cast<PFN_NtDelayExecution>(GetProcAddress(ntdll, "NtDelayExecution")) : nullptr;
++  }();
++  if (fn_delay) {
++    LARGE_INTEGER interval;
++    interval.QuadPart = -1000LL; /* 100 us relative sleep */
++    fn_delay(FALSE, &interval);
++    return;
++  }
++#endif
++  this_thread::yield();
++}
+ struct ContextInternalState {
+   using device_mutex_t = d3d11_device_mutex;
+   CommandQueue &cmd_queue;
+@@ -431,6 +463,8 @@ public:
+       return E_INVALIDARG;
+ 
+     HRESULT hr = S_FALSE;
++    EventState event_state = EventState::Pending;
++    const bool backoff_on = DXMTEventQueryBackoffEnabled();
+ 
+     D3D11_QUERY_DESC desc;
+     ((ID3D11Query *)pAsync)->GetDesc(&desc);
+@@ -438,12 +472,18 @@ public:
+     case D3D11_QUERY_EVENT:
+     case D3D11_QUERY_TIMESTAMP:
+     case D3D11_QUERY_TIMESTAMP_DISJOINT: {
+-      switch (static_cast<MTLD3D11EventQuery *>(pAsync)->CheckEventState(cmd_queue.SignaledEventSeqId())) {
++      event_state = static_cast<MTLD3D11EventQuery *>(pAsync)->CheckEventState(cmd_queue.SignaledEventSeqId());
++      switch (event_state) {
+       case EventState::Pending:
+         break;
+       case EventState::Stall:
+         GetDataFlags &= ~D3D11_ASYNC_GETDATA_DONOTFLUSH;
+         break;
++      case EventState::StallYield:
++      case EventState::StallSleep:
++        if (!backoff_on)
++          GetDataFlags &= ~D3D11_ASYNC_GETDATA_DONOTFLUSH;
++        break;
+       case EventState::Signaled:
+         hr = S_OK;
+         break;
+@@ -500,9 +540,20 @@ public:
+            ? g_perf.polls_event
+            : g_perf.polls_other)
+           .fetch_add(1, std::memory_order_relaxed);
+-    if (hr == S_FALSE && (GetDataFlags & D3D11_ASYNC_GETDATA_DONOTFLUSH) == 0) {
+-      cmd_queue.CurrentFrameStatistics().event_stall++;
+-      Flush();
++    if (hr == S_FALSE) {
++      const bool in_backoff =
++          backoff_on && (event_state == EventState::StallYield || event_state == EventState::StallSleep);
++      if ((GetDataFlags & D3D11_ASYNC_GETDATA_DONOTFLUSH) == 0 &&
++          (!in_backoff || ctx_state.has_dirty_op_since_last_event || promote_flush)) {
++        cmd_queue.CurrentFrameStatistics().event_stall++;
++        Flush();
++      }
++      if (in_backoff) {
++        if (event_state == EventState::StallYield)
++          this_thread::yield();
++        else
++          DXMTEventQueryShortSleep();
++      }
+     }
+     return hr;
+   }
+diff --git a/src/d3d11/d3d11_query.hpp b/src/d3d11/d3d11_query.hpp
+index c7ab42c..791480f 100644
+--- a/src/d3d11/d3d11_query.hpp
++++ b/src/d3d11/d3d11_query.hpp
+@@ -116,10 +116,13 @@ enum class EventState {
+   Pending,
+   Signaled,
+   Stall,
++  StallYield,
++  StallSleep,
+   Invalid,
+ };
+ 
+ constexpr size_t kEventStallThreshold = 64;
++constexpr size_t kEventYieldThreshold = kEventStallThreshold + 16;
+ 
+ struct MTLD3D11EventQuery : public ID3D11Query {
+   virtual void Issue(uint64_t current_seq_id) = 0;
+@@ -148,14 +151,19 @@ public:
+       stall_counter = 0;
+       return EventState::Signaled;
+     }
+-    if (stall_counter != ~0u) {
+-      if (stall_counter < kEventStallThreshold) {
+-        stall_counter++;
+-        return EventState::Pending;
+-      }
+-      stall_counter = ~0u;
++    if (stall_counter < kEventStallThreshold) {
++      stall_counter++;
++      return EventState::Pending;
+     }
+-    return EventState::Stall;
++    if (stall_counter == kEventStallThreshold) {
++      stall_counter++;
++      return EventState::Stall;
++    }
++    if (stall_counter <= kEventYieldThreshold) {
++      stall_counter++;
++      return EventState::StallYield;
++    }
++    return EventState::StallSleep;
+   };
+ 
+ private:

@@ -1644,7 +1644,10 @@ void main_loop(void)
                 if (qdump_on < 0)
                 {
                     const char *d = getenv("MADEIRA_DESKTOP");
-                    qdump_on = (d && *d == '1');
+                    const char *lean = getenv("MADEIRA_LEAN_DIAG");
+                    const char *stuck = getenv("MADEIRA_STUCK_WAIT_SECS");
+                    int lean_on = !(lean && lean[0] == '0' && !lean[1]);
+                    qdump_on = (d && *d == '1') && (!lean_on || (stuck && *stuck));
                 }
                 if (qdump_on)
                 {

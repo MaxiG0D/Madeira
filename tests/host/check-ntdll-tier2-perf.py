@@ -369,17 +369,21 @@ def check_srw_stress() -> None:
 
 
 def check_qpc_math() -> None:
-    freq = 24_000_000
     ticks_per_sec = 10_000_000
     samples = [
-        0, 1, 2, 3, 7, 11, 12, 13, 24, 100, 999_999, 23_999_999, 24_000_000, 24_000_001,
+        0, 1, 2, 3, 7, 11, 12, 13, 24, 99, 100, 101, 999_999, 23_999_999, 24_000_000, 24_000_001,
+        999_999_999, 1_000_000_000, 1_000_000_001,
         1 << 32, (1 << 40) + 1234567, (1 << 56) + 987654321, (1 << 61) - 1,
     ]
-    for c in samples:
-        fast = (c * 5) // 12
-        exact = (c // freq) * ticks_per_sec + ((c % freq) * ticks_per_sec) // freq
-        assert fast == exact, f"QPC mismatch at c={c}: fast={fast} != exact={exact}"
-    print(f"PASS: qpc_to_ticks 24MHz fast path bit-exact across {len(samples)} edge values")
+    for freq, fast_fn, label in (
+        (24_000_000, lambda c: (c * 5) // 12, "24MHz"),
+        (1_000_000_000, lambda c: c // 100, "1GHz"),
+    ):
+        for c in samples:
+            fast = fast_fn(c)
+            exact = (c // freq) * ticks_per_sec + ((c % freq) * ticks_per_sec) // freq
+            assert fast == exact, f"{label} QPC mismatch at c={c}: fast={fast} != exact={exact}"
+    print(f"PASS: qpc_to_ticks 24MHz & 1GHz fast paths bit-exact across {len(samples)} edge values")
 
 
 def check_sources_and_binary() -> None:
@@ -403,6 +407,7 @@ def check_sources_and_binary() -> None:
 
     tm = (ROOT / "wine/dlls/ntdll/time.c").read_text(encoding="utf-8")
     assert "if (qpc_freq == 24000000 && c < (1ULL << 61))" in tm
+    assert "if (qpc_freq == 1000000000)" in tm
     assert "if (!ios_qpc_hist_off)" in tm
     assert "NtCurrentTeb()->ClientId.UniqueThread" in tm
 

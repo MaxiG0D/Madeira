@@ -78,10 +78,17 @@ misc_src = MISC_H.read_text(encoding="utf-8")
 signal_ec_src = SIGNAL_EC.read_text(encoding="utf-8")
 
 # 1. Source wiring checks
-check("ntdll_misc.h declares struct ios_qpc_x64_state", "struct ios_qpc_x64_state" in misc_src and "extern struct ios_qpc_x64_state ios_qpc_x64;" in misc_src)
-check("time.c defines and gates ios_qpc_x64 on 24 MHz + ios_qpc_hist_off + !qpc_disabled with sticky probe failure",
-      "struct ios_qpc_x64_state ios_qpc_x64 = { 0, ~0U, 0, 0 };" in time_src
-      and "qpc_freq == 24000000 && ios_qpc_hist_off && !qpc_disabled" in time_src
+check("ntdll_misc.h declares struct ios_qpc_x64_state",
+      "struct ios_qpc_x64_state" in misc_src
+      and "ULONGLONG freq;" in misc_src
+      and "ULONGLONG mul;" in misc_src
+      and "ULONG post_shift;" in misc_src
+      and "extern struct ios_qpc_x64_state ios_qpc_x64;" in misc_src)
+check("time.c defines and gates ios_qpc_x64 on 24 MHz + 1 GHz + ios_qpc_hist_off + !qpc_disabled with sticky probe failure",
+      "struct ios_qpc_x64_state ios_qpc_x64 = { 0, ~0U, 0, 0, 0, 0, 0, 0 };" in time_src
+      and "qpc_x64_params_for_freq( qpc_freq, &qpc_mul, &qpc_post_shift ) && ios_qpc_hist_off && !qpc_disabled" in time_src
+      and "freq == 24000000" in time_src
+      and "freq == 1000000000" in time_src
       and "__atomic_store_n( &ios_qpc_x64.ready, 0, __ATOMIC_RELEASE )" in time_src
       and "__atomic_load_n( &ios_qpc_x64.ready, __ATOMIC_RELAXED ) == 0" in time_src
       and "!__atomic_load_n( &ios_qpc_x64.ready" not in time_src)
@@ -102,7 +109,10 @@ check("signal_arm64ec.c arm64ec_redirect_ptr resolves cross-module pointers befo
       ) is not None)
 check("cs_x64_fastpath.c has C_ASSERT layout checks",
       "C_ASSERT( sizeof(RTL_SRWLOCK) == 8 );" in cs_src
-      and "C_ASSERT( offsetof(struct ios_qpc_x64_state, last_sync) == 16 );" in cs_src)
+      and "C_ASSERT( offsetof(struct ios_qpc_x64_state, last_sync) == 16 );" in cs_src
+      and "C_ASSERT( offsetof(struct ios_qpc_x64_state, freq) == 24 );" in cs_src
+      and "C_ASSERT( offsetof(struct ios_qpc_x64_state, mul) == 32 );" in cs_src
+      and "C_ASSERT( offsetof(struct ios_qpc_x64_state, post_shift) == 40 );" in cs_src)
 
 # 2. Extract embedded machine code and assemble canonical reference with llvm-mingw
 qpc_bytes = parse_byte_array(cs_src, "qpc_x64")
@@ -131,9 +141,9 @@ check(
 
 # RIP-relative disp32 encoding verification: `mov r10, [rip+disp]` at +3 (len 7 -> end 0xa)
 disp_state = struct.unpack_from("<i", qpc_bytes, 6)[0]
-disp_slow = struct.unpack_from("<i", qpc_bytes, len(qpc_bytes) - 27)[0]
+disp_slow = struct.unpack_from("<i", qpc_bytes, len(qpc_bytes) - 20)[0]
 check(f"qpc_x64 state load targets {qpc_state_slot:#x}", 10 + disp_state == qpc_state_slot)
-check(f"qpc_x64 slow jmp targets {qpc_slow_slot:#x}", (len(qpc_bytes) - 23) + disp_slow == qpc_slow_slot)
+check(f"qpc_x64 slow jmp targets {qpc_slow_slot:#x}", (len(qpc_bytes) - 16) + disp_slow == qpc_slow_slot)
 
 ASM_REF = r"""    .intel_syntax noprefix
     .section .text.qpc,"ax"
@@ -155,15 +165,14 @@ qpc_x64:
     shr     rax, cl
     mov     r11, rax
     sub     r11, qword ptr [r10 + 16]
-    cmp     r11, 24000000
+    cmp     r11, qword ptr [r10 + 24]
     jae     .Lqpc_slow
     mov     rdx, rax
     shr     rdx, 61
     jnz     .Lqpc_slow
-    lea     rax, [rax + rax*4]
-    mov     rdx, 0xaaaaaaaaaaaaaaab
-    mul     rdx
-    shr     rdx, 3
+    mul     qword ptr [r10 + 32]
+    mov     ecx, dword ptr [r10 + 40]
+    shr     rdx, cl
     add     rdx, qword ptr [r10 + 8]
     mov     qword ptr [r8], rdx
     mov     eax, 1
@@ -175,7 +184,8 @@ qpc_x64:
     cpuid
     cmp     eax, 1
     jne     .Lqpc_probe_fail
-    cmp     ecx, 24000000
+    mov     ecx, ecx
+    cmp     rcx, qword ptr [r10 + 24]
     jne     .Lqpc_probe_fail
     test    ebx, ebx
     jz      .Lqpc_probe_fail
@@ -357,25 +367,36 @@ if MINGW_CLANG.is_file():
 else:
     check(f"llvm-mingw clang present ({MINGW_CLANG})", False)
 
-# 3. Verify QPC magic division (c*5)/12 bit-exactness for c < 2^61 and TSCScale recovery
-MAGIC = 0xaaaaaaaaaaaaaaab
-qpc_math_ok = True
-test_vals = list(range(0, 200))
+# 3. Verify unified QPC fixed-point magic division for 24 MHz and 1 GHz over [0, 2^61)
+test_vals = list(range(0, 250))
 for p in range(8, 62):
     base = 1 << p
-    for d in (-13, -12, -1, 0, 1, 11, 12, 13):
+    for d in (-100, -13, -12, -1, 0, 1, 11, 12, 13, 99, 100, 101):
         v = base + d
         if 0 <= v < (1 << 61):
             test_vals.append(v)
+
+MAGIC_24M = 0xd555555555555556
+qpc_24m_ok = True
 for c in test_vals:
-    hi = ((c * 5) * MAGIC) >> 64
-    approx = hi >> 3
+    approx = ((c * MAGIC_24M) >> 64) >> 1
     exact = (c * 5) // 12
     if approx != exact:
-        qpc_math_ok = False
-        print(f"QPC math mismatch at c={c:#x}: {approx} != {exact}")
+        qpc_24m_ok = False
+        print(f"24 MHz QPC math mismatch at c={c:#x}: {approx} != {exact}")
         break
-check(f"QPC mul 0xaaaaaaaaaaaaaaab; shr 3 bit-exact over {len(test_vals)} points in [0, 2^61)", qpc_math_ok)
+check(f"24 MHz mul 0xd555555555555556; shr 1 bit-exact over {len(test_vals)} points in [0, 2^61)", qpc_24m_ok)
+
+MAGIC_1G = 0xa3d70a3d70a3d70b
+qpc_1g_ok = True
+for c in test_vals:
+    approx = ((c * MAGIC_1G) >> 64) >> 6
+    exact = c // 100
+    if approx != exact:
+        qpc_1g_ok = False
+        print(f"1 GHz QPC math mismatch at c={c:#x}: {approx} != {exact}")
+        break
+check(f"1 GHz mul 0xa3d70a3d70a3d70b; shr 6 bit-exact over {len(test_vals)} points in [0, 2^61)", qpc_1g_ok)
 
 tsc_ok = True
 for shift in range(0, 11):

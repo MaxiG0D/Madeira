@@ -18,6 +18,8 @@ These patches are for Madeira only and are not to be sent to FEX-Emu.
 | `0005-windows-fex-callret-lean.patch` | Omit redundant suspend doorbell check on direct guest `CALL` return entry points (`MADEIRA_FEX_CALLRET_LEAN=1`, opt-in; Porthole 0143) |
 | `0006-windows-fex-wpm-write-teb-stamp.patch` | Stamp exclusive `WritePriorityMutex` write-hold depth in `TEB+0x16f4` so wineserver real-suspend checks observe exclusive FEX locks |
 | `0007-windows-fex-l1-xor-hash.patch` | XOR-fold upper guest RIP bits (`Address ^ (Address >> 17)`) into FEX L1 LookupCache index across C++ and ARM64 JIT/Dispatcher probes to avoid direct-mapped modulo-2MB aliasing misses |
+| `0008-windows-fex-aligned-skip.patch` | Skip FEX code invalidation on non-executable `VirtualFree` / `MEM_DECOMMIT` ranges (`InvalidateAlignedInterval`, default on; `MADEIRA_FEX_ALIGNED_SKIP=0` disables) |
+| `0009-windows-fex-l1-2way-and-lean-cb.patch` | 2-way set-associative 2MB L1 LookupCache (64K sets × 2 ways) across C++ and ARM64 JIT/Dispatcher probes, plus `MADEIRA_FEX_CB_DIAG=1` gating for `CompileBlock()` cross-core atomic counters |
 
 A patch must apply on the current FEX pin. When the pin moves, rebase the
 patches onto it (or drop a patch the new pin already covers).

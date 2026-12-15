@@ -1128,6 +1128,22 @@ OVERLAY = {
                 "note": "Default 0 on GPUs with hardware BC support (M1/M2/M3/M4/M5): skips per-resource and "
                         "per-UpdateSubresource/CopyResource BC diagnostic counters and periodic [bc-stream] logs. "
                         "1: re-enable BC diagnostics on native-BC devices (always active when supportsBCTextureCompression is false)."},
+    "env.DXMT_ASYNC_PSO": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Async non-blocking graphics PSO compilation",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0012-dxmt-async-pso.patch"],
+                "note": "Default 1: skips rasterized graphics draws while a newly encountered Metal PSO compiles "
+                        "asynchronously on DXMT's worker thread pool (avoiding 70-160 ms shader compilation stutters; "
+                        "compute and stream-output passes stay synchronous). 0: block the encoder thread until each "
+                        "PSO finishes compiling."},
+    "env.DXMT_EVENT_QUERY_BACKOFF": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Escalate yield/sleep backoff on stalled D3D11 event query polls",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0013-dxmt-event-query-spin-backoff.patch"],
+                "note": "Default 1: after 64 pending GetData() polls on a D3D11 event/timestamp query, forces one "
+                        "Flush(), then yields (16 polls) and sleeps 100 us (NtDelayExecution) outside device mutexes "
+                        "while skipping redundant Flush() calls when no dirty ops are queued. 0: restore legacy "
+                        "flush-per-poll spin. Read once per session."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
@@ -1510,15 +1526,45 @@ OVERLAY = {
     "env.MADEIRA_CS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for critical sections",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
                 "note": "Default on. Uncontended and recursive EnterCriticalSection, LeaveCriticalSection, and TryEnterCriticalSection stay inline in x64 JIT code instead of crossing into ARM64EC; contention and wakes still go to Wine's EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
-    "env.MADEIRA_TLS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for TlsGetValue",
+    "env.MADEIRA_FEX_ALIGNED_SKIP": {"category": "x86 emulation (FEX)",
+                "title": "Skip code invalidation for non-executable freed/decommitted ranges",
+                "kind": "bool", "default": "1",
+                "sources": ["build/fex-patches/0008-windows-fex-aligned-skip.patch"],
+                "note": "Default 1: checks XIntervals, RWXIntervals, and iOS sub-floor windows under a shared lock in "
+                        "InvalidateAlignedInterval and skips global JIT invalidation for ordinary data VirtualFree / "
+                        "MEM_DECOMMIT calls. 0: invalidate every range. Read at process start."},
+    "env.MADEIRA_FEX_CB_DIAG": {"category": "x86 emulation (FEX)",
+                "title": "Enable FEX CompileBlock summary and HOTRIP diagnostics",
+                "kind": "bool", "default": "0",
+                "sources": ["build/fex-patches/0009-windows-fex-l1-2way-and-lean-cb.patch"],
+                "note": "Default 0: gates CompileBlock()'s cross-core atomic counters ([CB_SUMMARY], [HOT sum], and "
+                        "per-thread callret tracking) while keeping rpmalloc snapshot draining active. 1: re-enable "
+                        "CompileBlock summary logs. Read once per process."},
+    "env.MADEIRA_STACK_TIMER": {"category": "Debugging / logs",
+                "title": "Force unconditional 20 s all-thread stack dumps",
+                "kind": "bool", "default": "0",
+                "sources": ["app/Madeira/Winios/Winios.m"],
+                "note": "Default 0: Winios's 20 s stack sampler acts as a stalled-frame watchdog (skips while "
+                        "backgrounded or while frames advance, caps at 4 dumps per stall episode). 1: dump all "
+                        "thread stacks unconditionally every 20 s as before. Read once when compositor starts."},
+    "env.MADEIRA_TLS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for TlsGetValue and TlsSetValue",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
-                "note": "Default on. Overwrites TlsGetValue's x64 entry stub in kernelbase so TLS indices below 64 are read inline in x64 JIT code instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+                "note": "Default on. Overwrites TlsGetValue and TlsSetValue x64 entry stubs in kernelbase so TLS "
+                        "indices below 64 are read/written inline in x64 JIT code (keeping TEB LastErrorValue=0 on "
+                        "valid indices) instead of crossing into ARM64EC code. 0: restore ARM64EC round trips. "
+                        "Read when a 64-bit program starts."},
+    "env.MADEIRA_CRT_X64": {"category": "Wine core (ntdll)", "title": "x64 fast paths for hot ucrtbase memory and math calls",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "Default on. Patches ucrtbase x64 entry stubs for overlap-safe memcpy/memmove (<=1024 B), "
+                        "memset (<=1024 B), isfinite/_finite, and SSE4.1 trunc/floor/ceil (float/double) so hot CRT "
+                        "calls stay in x64 JIT code instead of crossing ARM64EC. 0: restore ARM64EC stubs. "
+                        "Read when a 64-bit program starts."},
     "env.MADEIRA_TID_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for GetCurrentThreadId",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
                 "note": "On by default. Overwrites GetCurrentThreadId's x64 entry stubs in kernel32 and kernelbase with an inline TEB read (gs:[48h]) instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
     "env.MADEIRA_QPC_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for QueryPerformanceCounter",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c", "wine/dlls/ntdll/time.c"],
-                "note": "Default on. Computes 100 ns QPC ticks inline in x64 JIT code (rdtscp >> tsc_shift on 24 MHz Apple Silicon + calibrated 1s offset window) instead of crossing into ARM64EC RtlQueryPerformanceCounter; automatically falls back on >= 1s sync boundary or when MADEIRA_SYNC_LEAN=0. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+                "note": "Default on. Computes 100 ns QPC ticks inline in x64 JIT code (rdtscp >> tsc_shift on 24 MHz and 1 GHz Apple Silicon (M1-M5 / A15-A19) + calibrated 1s offset window) instead of crossing into ARM64EC RtlQueryPerformanceCounter; automatically falls back on >= 1s sync boundary or when MADEIRA_SYNC_LEAN=0. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
     "env.MADEIRA_SRW_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for exclusive and shared SRW locks",
                 "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c", "wine/dlls/ntdll/sync.c"],
                 "note": "Default on (requires MADEIRA_SYNC_LEAN=1). Overwrites ntdll's RtlAcquire/Release/TryAcquireSRWLockExclusive and RtlAcquire/Release/TryAcquireSRWLockShared x64 FFS entries so uncontended exclusive and shared acquire/release/try stay inline in x64 JIT code while contended/waiter paths tail-call ARM64EC. Automatically skipped when MADEIRA_SYNC_LEAN=0 so SRW history ring stays active. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},

@@ -44,6 +44,11 @@ APP_MARKERS = (
     b"Default 2048",
     b"env.MADEIRA_QPC_X64",
     b"env.MADEIRA_SRW_X64",
+    b"env.MADEIRA_CRT_X64",
+    b"env.MADEIRA_FEX_ALIGNED_SKIP",
+    b"env.DXMT_ASYNC_PSO",
+    b"env.DXMT_EVENT_QUERY_BACKOFF",
+    b"env.MADEIRA_STACK_TIMER",
 )
 
 
@@ -193,7 +198,7 @@ def verify_bundle(
         "arm64ec-windows/ntdll.dll",
         x64_machines,
         errors,
-        must_contain=(b"tls-jit-sync", b"[tid-x64]", b"[qpc-x64]", b"[srw-x64]"),
+        must_contain=(b"tls-jit-sync", b"[tid-x64]", b"[qpc-x64]", b"[srw-x64]", b"[crt-x64]"),
     )
     check_pe(entries, "arm64ec-windows/wineios.drv", x64_machines, errors, must_not_contain=(WINE_BUILTIN_MARKER,))
     check_pe(entries, "arm64ec-windows/dcomp.dll", x64_machines, errors, must_contain=(WINE_BUILTIN_MARKER,))
@@ -215,13 +220,19 @@ def verify_bundle(
     ):
         check_pe(entries, rel, x64_machines, errors, min_size=65536)
 
-    check_pe(entries, "arm64ec-windows/xtajit64.dll", x64_machines, errors, must_contain=(b"IosAliasDirect",))
+    check_pe(
+        entries,
+        "arm64ec-windows/xtajit64.dll",
+        x64_machines,
+        errors,
+        must_contain=(b"IosAliasDirect", b"MADEIRA_FEX_ALIGNED_SKIP", b"MADEIRA_FEX_CB_DIAG"),
+    )
     check_pe(
         entries,
         "arm64ec-windows/d3d11.dll",
         x64_machines,
         errors,
-        must_contain=(b"DXMT_DYN_KEEP", b"[dyn-keep]", b"[clear-store]"),
+        must_contain=(b"DXMT_DYN_KEEP", b"[dyn-keep]", b"[clear-store]", b"[async-pso]", b"DXMT_EVENT_QUERY_BACKOFF"),
     )
     for name in ("d3d9.dll", "d3d10core.dll", "dxgi.dll", "nvapi64.dll", "winemetal.dll"):
         check_pe(entries, f"arm64ec-windows/{name}", x64_machines, errors)

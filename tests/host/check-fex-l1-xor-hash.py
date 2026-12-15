@@ -71,15 +71,17 @@ with tempfile.TemporaryDirectory() as tmp:
     br = (fex_tmp / "FEXCore/Source/Interface/Core/JIT/BranchOps.cpp").read_text(encoding="utf-8")
 
     # Verify all C++ L1 index sites
-    check("LookupCache.h defines L1HashShift = 17", "constexpr static unsigned L1HashShift = 17;" in lc_h)
-    check("LookupCache.h defines L1Index", "static size_t L1Index(uint64_t Address, uintptr_t Mask)" in lc_h)
-    l1_sites = re.findall(r"reinterpret_cast<LookupCacheEntry\*>\(L1Pointer\)\[([^\]]+)\]", lc_h)
-    l1_addr_sites = [c for c in l1_sites if c != "CurrentL1Entries"]
-    check(f"LookupCache.h has 4 Address L1 index sites ({len(l1_addr_sites)})", len(l1_addr_sites) == 4)
-    check("All 4 LookupCache.h Address L1 sites use L1Index(...)",
-          len(l1_addr_sites) == 4 and all(c.startswith("L1Index(") for c in l1_addr_sites))
+    check("LookupCache.h defines L1_WAYS = 2", "constexpr static size_t L1_WAYS = 2;" in lc_h)
+    check("LookupCache.h defines L1HashShift = 16", "constexpr static unsigned L1HashShift = 16;" in lc_h)
+    check("LookupCache.h defines L1SetBase", "static size_t L1SetBase(uint64_t Address, uintptr_t EntriesMask)" in lc_h)
+    l1_calls = re.findall(r"L1SetBase\([^)]+\)", lc_h)
+    # 1 definition + 4 call sites (FindBlock, Invalidate dynamic, Invalidate static, InsertL1)
+    check(f"LookupCache.h has 4 L1SetBase call/def sites ({len(l1_calls)})", len(l1_calls) == 5)
+    check("CacheBlockMapping delegates L1 write to InsertL1", "InsertL1(Address, Entry.HostCode);" in lc_h)
     check("LookupCache.h has no leftover unhashed Address L1 indexing",
           "L1Pointer)[Address" not in lc_h)
+    check("LookupCache.h scales L1PointerMask for 2-way sets",
+          "return (L1PointerMask >> 1) << (FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);" in lc_h)
 
     # Verify all 3 Dispatcher.cpp L1 sites
     disp_eor = re.findall(r"eor\(ARMEmitter::Size::i64Bit, [^;]+LookupCache::L1HashShift\);", disp)
@@ -103,20 +105,20 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"L2-hit L1 fill writes only TMP1/TMP2 ({dest_regs})",
               len(dest_regs) >= 4 and set(dest_regs).issubset({"TMP1", "TMP2"}))
 
-    # Verify BranchOps.cpp indirect branch L1 probe
-    check("BranchOps.cpp folds LookupCache::L1HashShift via TMP3",
+    # Verify BranchOps.cpp indirect branch 2-way L1 probe
+    check("BranchOps.cpp folds LookupCache::L1HashShift via TMP3 (+1 shift)",
           "eor(ARMEmitter::Size::i64Bit, TMP3, RipReg, RipReg, ARMEmitter::ShiftType::LSR, LookupCache::L1HashShift);" in br
-          and "and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP3, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));" in br)
+          and "and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP3, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);" in br)
     raw_br_l1 = re.findall(r"and_\(ARMEmitter::Size::i64Bit, TMP2, TMP2, RipReg", br)
     check("BranchOps.cpp has no leftover unhashed L1 index and_", len(raw_br_l1) == 0)
 
-    # Extract L1HashShift + L1Index directly from patched LookupCache.h and run C++20 verification
+    # Extract L1HashShift + L1SetBase directly from patched LookupCache.h and run C++20 verification
     m_slice = re.search(
-        r"(constexpr static unsigned L1HashShift.*?static size_t L1Index\([^\)]*\)\s*\{[^}]+\})",
+        r"(constexpr static unsigned L1HashShift.*?static size_t L1SetBase\([^\)]*\)\s*\{[^}]+\})",
         lc_h,
         re.S,
     )
-    check("Extracted L1HashShift/L1Index slice from LookupCache.h", m_slice is not None)
+    check("Extracted L1HashShift/L1SetBase slice from LookupCache.h", m_slice is not None)
     if m_slice:
         harness = tmp_dir / "test_l1_hash.cpp"
         harness.write_text(f'''
@@ -131,7 +133,7 @@ struct Probe {{
 
 static uint64_t arm64_byte_offset(uint64_t rip, uint64_t l1_mask_prescaled) {{
   uint64_t tmp = rip ^ (rip >> Probe::L1HashShift);
-  return ((tmp << 4) & l1_mask_prescaled);
+  return ((tmp << 5) & l1_mask_prescaled);
 }}
 
 int main() {{
@@ -143,37 +145,37 @@ int main() {{
     0x180020000ULL,
     0x180200000ULL,
     0x7ff6abc12340ULL,
-    0x7ff6abc12340ULL ^ (1ULL << 17),
+    0x7ff6abc12340ULL ^ (1ULL << 16),
     0xffff800000010000ULL,
   }};
   for (unsigned shift = 13; shift <= 17; ++shift) {{
     uint64_t entries = 1ULL << shift;
     uint64_t mask = entries - 1;
-    uint64_t scaled_mask = mask << 4;
+    uint64_t scaled_mask = (mask >> 1) << 5;
     for (uint64_t a : addrs) {{
-      uint64_t cpp_off = Probe::L1Index(a, mask) * 16ULL;
+      uint64_t cpp_off = Probe::L1SetBase(a, mask) * 16ULL;
       uint64_t jit_off = arm64_byte_offset(a, scaled_mask);
       assert(cpp_off == jit_off);
-      assert(cpp_off < entries * 16ULL);
+      assert(cpp_off + 16ULL < entries * 16ULL);
     }}
   }}
 
-  // 2. Zero collisions across 16 consecutive 2MB-spaced regions at 128K entries
+  // 2. Zero set collisions across 16 consecutive 2MB-spaced regions at 128K entries
   const uint64_t max_mask = (128ULL * 1024ULL) - 1ULL;
-  std::unordered_set<uint64_t> slots;
+  std::unordered_set<uint64_t> sets;
   for (uint64_t i = 0; i < 16; ++i) {{
     uint64_t addr = 0x180000000ULL + i * 0x200000ULL + 0x1230ULL;
-    size_t idx = Probe::L1Index(addr, max_mask);
-    assert(slots.insert(idx).second);
+    size_t base = Probe::L1SetBase(addr, max_mask);
+    assert(sets.insert(base).second);
   }}
 
-  // 3. Also zero collisions across 16 consecutive 128KB-spaced regions (stride 2^(17+0)..Wait: 128K entries * 1B byte addressing means bit 17 = 128KB! Verify stride 2MB and stride 256KB)
-  slots.clear();
+  // 3. Zero set collisions across 16 consecutive 1MB-spaced regions
+  sets.clear();
   for (uint64_t i = 0; i < 16; ++i) {{
-    uint64_t addr = 0x7ff600000000ULL + i * (1ULL << 20); // 1MB apart
-    assert(slots.insert(Probe::L1Index(addr, max_mask)).second);
+    uint64_t addr = 0x7ff600000000ULL + i * (1ULL << 20);
+    assert(sets.insert(Probe::L1SetBase(addr, max_mask)).second);
   }}
-  printf("PASS: l1-xor-hash C++20 harness\\n");
+  printf("PASS: l1-xor-hash C++20 harness (2-way)\\n");
   return 0;
 }}
 ''', encoding="utf-8")

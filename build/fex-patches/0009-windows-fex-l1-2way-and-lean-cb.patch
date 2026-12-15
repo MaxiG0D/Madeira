@@ -1,0 +1,344 @@
+FEXCore: 2-way set-associative L1 LookupCache and lean CompileBlock (MADEIRA_FEX_CB_DIAG=1 for diag)
+
+Convert FEXCore's direct-mapped 2MB (128K-entry) L1 LookupCache into a
+2-way set-associative cache (64K sets x 2 ways, same 2MB footprint) across
+LookupCache.h, Dispatcher.cpp (EC return + LoopTop + L2-hit fill), and
+BranchOps.cpp (indirect branch L1 probe) to sharply reduce conflict misses
+when L2 is disabled. Also gate CompileBlock()'s cross-core atomic summary
+and legacy HOTRIP counters behind MADEIRA_FEX_CB_DIAG=1 (keeping per-thread
+rpmalloc snapshot polling active).
+
+diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/Core/Core.cpp
+index 8884ec0..5b7d98d 100644
+--- a/FEXCore/Source/Interface/Core/Core.cpp
++++ b/FEXCore/Source/Interface/Core/Core.cpp
+@@ -1959,7 +1959,17 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+    * every CompileBlock call; g_cb_real_compiles bumped after cache miss
+    * proves we actually compile (see below at LookupCache fallthrough).
+    * Boyer-Moore-style 1-slot hot-RIP estimator. Summary every 16K calls. */
+-  {
++  /* Opt-in CompileBlock diagnostic counters (MADEIRA_FEX_CB_DIAG=1). Default OFF so
++   * hot L1 conflict misses do not bounce cross-core atomic lines on g_cb_*. */
++  static volatile int g_cb_diag_state = -1;
++  int cb_diag = __atomic_load_n(&g_cb_diag_state, __ATOMIC_RELAXED);
++  if (cb_diag < 0) {
++    const char* Env = getenv("MADEIRA_FEX_CB_DIAG");
++    cb_diag = (Env && Env[0] == '1' && !Env[1]) ? 1 : 0;
++    __atomic_store_n(&g_cb_diag_state, cb_diag, __ATOMIC_RELAXED);
++  }
++
++  if (cb_diag) {
+     static volatile uint64_t g_cb_last_summary_total = 0;
+     static volatile uint64_t g_cb_hot_rip = 0;
+     static volatile uint64_t g_cb_hot_rip_count = 0;
+@@ -2022,11 +2032,30 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+       }
+ #endif
+     }
++  } else {
++#ifdef FEX_IOS_HOST
++    static uint32_t g_rpm_cb_ticks[64];
++    const unsigned rpm_slot = (reinterpret_cast<uintptr_t>(Frame) >> 8) & 63u;
++    if ((++g_rpm_cb_ticks[rpm_slot] & 0x3fffu) == 0) {
++      rpm_cas_snapshot Snap;
++      if (rpm_cas_snapshot_take(&Snap)) {
++        LogMan::Msg::EFmt("[rpm-cas] ml622 loop={} {} page=0x{:x} block=0x{:x} heap=0x{:x} atomic=0x{:x} "
++                          "teb=0x{:x} ret=0x{:x} class={} ptype={} idx={}/{} list_size={} used={} is_full={} "
++                          "prev_token=0x{:x} cur_token=0x{:x} | fail changed={} unchanged={} invalid={}",
++                          Snap.which_loop, Snap.quarantined ? "QUARANTINED (block leaked, spin abandoned)" : "spinning",
++                          Snap.page_addr, Snap.block_addr, Snap.heap_addr, Snap.atomic_addr, Snap.owner_teb,
++                          Snap.ret_addr, Snap.size_class, Snap.page_type, Snap.block_index, Snap.block_count,
++                          Snap.list_size, Snap.block_used, Snap.is_full, Snap.prev_token, Snap.cur_token,
++                          Snap.fail_changed, Snap.fail_unchanged, Snap.fail_invalid);
++      }
++    }
++#endif
+   }
+ 
+   /* MADEIRA: the HOT RIP probe below calls time(), which FEX's own Windows CRT (the non-iOS module
+    * link line) does not provide, so those modules leave out it and the callret tracking it prints. */
+ #if defined(FEX_IOS_HOST) || !defined(_WIN32)
++  if (cb_diag) {
+   /* iOS-Madeira 2026-05-14: per-thread callret tracking (runs for EVERY
+    * block dispatch, not just hot RIPs). 4-slot hash table keyed by Frame
+    * pointer (unique per FEX thread). Identifies WHICH thread is leaking
+@@ -2150,6 +2179,7 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+       }
+     }
+   }
++  }
+ #endif
+ 
+   static_cast<ContextImpl*>(Thread->CTX)->SyscallHandler->PreCompile();
+@@ -2192,8 +2222,10 @@ uintptr_t ContextImpl::CompileBlock(FEXCore::Core::CpuStateFrame* Frame, uint64_
+   }
+ #endif
+ 
+-  // iOS-Madeira: cache miss reached — count as true compile.
+-  __sync_add_and_fetch(&g_cb_real_compiles, 1);
++  // iOS-Madeira: cache miss reached — count as true compile (when diag enabled).
++  if (cb_diag) {
++    __sync_add_and_fetch(&g_cb_real_compiles, 1);
++  }
+ 
+   // Accumulate a JIT count now, as even if another thread raced us, it should count as a compile.
+   FEXCORE_PROFILE_INSTANT_INCREMENT(Thread, AccumulatedJITCount, 1);
+diff --git a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+index 8ea3f81..763ae6f 100644
+--- a/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
++++ b/FEXCore/Source/Interface/Core/Dispatcher/Dispatcher.cpp
+@@ -207,16 +207,23 @@ void Dispatcher::EmitDispatcher() {
+     // An L1 hit is a block compiled for this address, never ARM64EC code: enter it with RET, which pops the
+     // predictor entry the guest CALL pushed when it left the JIT with BLR. The trap flag, a miss and an
+     // ARM64EC target (never in L1) take the loop top as before.
++    ARMEmitter::ForwardLabel Way1;
+     ldrb(TMP1, STATE_PTR(CpuStateFrame, State.flags[X86State::RFLAG_TF_RAW_LOC]));
+     (void)cbnz(ARMEmitter::Size::i32Bit, TMP1, &LoopTop);
+     ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
+     eor(ARMEmitter::Size::i64Bit, TMP4, EC_CALL_CHECKER_PC_REG, EC_CALL_CHECKER_PC_REG, ARMEmitter::ShiftType::LSR,
+         LookupCache::L1HashShift);
+     and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP4, ARMEmitter::ShiftType::LSL,
+-         FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++         FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);
+     add(TMP1, TMP1, TMP2);
+     ldp<ARMEmitter::IndexType::OFFSET>(TMP4, TMP2, TMP1, 0);
+     sub(TMP2, TMP2, EC_CALL_CHECKER_PC_REG);
++    (void)cbnz(ARMEmitter::Size::i64Bit, TMP2, &Way1);
++    (void)cbz(ARMEmitter::Size::i64Bit, TMP4, &LoopTop);
++    ret(TMP4);
++    (void)Bind(&Way1);
++    ldp<ARMEmitter::IndexType::OFFSET>(TMP4, TMP2, TMP1, sizeof(LookupCache::LookupCacheEntry));
++    sub(TMP2, TMP2, EC_CALL_CHECKER_PC_REG);
+     (void)cbnz(ARMEmitter::Size::i64Bit, TMP2, &LoopTop);
+     (void)cbz(ARMEmitter::Size::i64Bit, TMP4, &LoopTop);
+     ret(TMP4);
+@@ -309,14 +316,20 @@ void Dispatcher::EmitDispatcher() {
+    * Register use mirrors the L2 sequence below (TMP1/2/4 scratch, RipReg
+    * preserved); no flag-setting instructions (NZCV must survive here). */
+   {
+-    ARMEmitter::ForwardLabel L1Miss;
++    ARMEmitter::ForwardLabel L1Way1, L1Miss;
+     ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
+-    // Entry address = L1Pointer + (((RIP ^ (RIP >> L1HashShift)) << ilog2(entry size)) & pre-scaled mask)
++    // Entry address = L1Pointer + (((RIP ^ (RIP >> L1HashShift)) << (ilog2(entry size) + 1)) & pre-scaled mask)
+     eor(ARMEmitter::Size::i64Bit, TMP4, RipReg, RipReg, ARMEmitter::ShiftType::LSR, LookupCache::L1HashShift);
+-    and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP4, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++    and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP4, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);
+     add(TMP1, TMP1, TMP2);
+     ldp<ARMEmitter::IndexType::OFFSET>(TMP4, TMP2, TMP1, 0);
+     sub(TMP2, TMP2, RipReg);
++    (void)cbnz(ARMEmitter::Size::i64Bit, TMP2, &L1Way1);
++    (void)cbz(ARMEmitter::Size::i64Bit, TMP4, &L1Miss);
++    br(TMP4);
++    (void)Bind(&L1Way1);
++    ldp<ARMEmitter::IndexType::OFFSET>(TMP4, TMP2, TMP1, sizeof(LookupCache::LookupCacheEntry));
++    sub(TMP2, TMP2, RipReg);
+     (void)cbnz(ARMEmitter::Size::i64Bit, TMP2, &L1Miss);
+     (void)cbz(ARMEmitter::Size::i64Bit, TMP4, &L1Miss);
+     br(TMP4);
+@@ -373,9 +386,9 @@ void Dispatcher::EmitDispatcher() {
+         eor(ARMEmitter::Size::i64Bit, TMP1, RipReg.R(), RipReg.R(), ARMEmitter::ShiftType::LSR, LookupCache::L1HashShift);
+         ldr(TMP2, STATE_PTR(CpuStateFrame, State.L1Mask));
+ 
+-        // Calculate (tmp1 + (((ripreg ^ (ripreg >> 17)) & L1_ENTRIES_MASK) << 4)) for the address
+-        // L1Mask is pre-shifted.
+-        and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP1, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++        // Calculate (tmp1 + (((ripreg ^ (ripreg >> 16)) << 5) & pre-scaled mask)) for the 2-way set base
++        // L1Mask is pre-scaled.
++        and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP1, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);
+         ldr(TMP1, STATE_PTR(CpuStateFrame, State.L1Pointer));
+         add(TMP1, TMP1, TMP2);
+ 
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+index 3e21f5e..e094237 100644
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -358,18 +358,23 @@ DEF_OP(ExitFunction) {
+     }
+ #endif // !FEX_CALLRET_STACK_UNUSED
+ 
+-    // L1 Cache
++    // L1 Cache (2-way set associative, 32-byte set stride)
+     ldp<ARMEmitter::IndexType::OFFSET>(TMP1, TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, State.L1Pointer));
+ 
+-    // Calculate (tmp1 + (((ripreg ^ (ripreg >> 17)) & L1_ENTRIES_MASK) << 4)) for the address
+-    // L1Mask is pre-shifted.
++    // Calculate (tmp1 + (((ripreg ^ (ripreg >> 16)) << 5) & pre-scaled mask)) for the set base
++    // L1Mask is pre-scaled for 2-way sets.
+     eor(ARMEmitter::Size::i64Bit, TMP3, RipReg, RipReg, ARMEmitter::ShiftType::LSR, LookupCache::L1HashShift);
+-    and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP3, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)));
++    and_(ARMEmitter::Size::i64Bit, TMP2, TMP2, TMP3, ARMEmitter::ShiftType::LSL, FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);
+     add(TMP1, TMP1, TMP2);
+ 
+-    ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, 0);
+-
++    // Probe Way 0 keeping TMP1 intact
++    ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP3, TMP1, 0);
+     // Note: sub+cbnz used over cmp+br to preserve flags.
++    sub(TMP3, TMP3, RipReg.X());
++    (void)cbz(ARMEmitter::Size::i64Bit, TMP3, &SkipFullLookup);
++
++    // Probe Way 1
++    ldp<ARMEmitter::IndexType::OFFSET>(TMP2, TMP1, TMP1, sizeof(LookupCache::LookupCacheEntry));
+     sub(TMP1, TMP1, RipReg.X());
+     (void)cbz(ARMEmitter::Size::i64Bit, TMP1, &SkipFullLookup);
+     ldr(TMP2, STATE, offsetof(FEXCore::Core::CpuStateFrame, Pointers.DispatcherLoopTop));
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.cpp b/FEXCore/Source/Interface/Core/LookupCache.cpp
+index 1b93edb..cad658c 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.cpp
++++ b/FEXCore/Source/Interface/Core/LookupCache.cpp
+@@ -121,9 +121,10 @@ LookupCache::LookupCache(FEXCore::Context::ContextImpl* CTX)
+     const uint64_t Live = LookupCacheLive.fetch_add(1, std::memory_order_relaxed) + 1;
+     const uint64_t Cum = LookupCacheCumulative.fetch_add(1, std::memory_order_relaxed) + 1;
+     const uint64_t Bytes = LookupCacheBytesLive.fetch_add(AllocationSize, std::memory_order_relaxed) + AllocationSize;
+-    LogMan::Msg::EFmt("[lookup-cache] ml606 mode={} alloc={}MB live={} cumulative={} fleet_live={}MB "
++    LogMan::Msg::EFmt("[lookup-cache] ml606 mode={} ways={} alloc={}MB live={} cumulative={} fleet_live={}MB "
+                       "(full-layout would be {}MB/cache)",
+-                      L2Enabled ? "full-l2" : "l1-only", AllocationSize >> 20, Live, Cum, Bytes >> 20, TotalCacheSize >> 20);
++                      L2Enabled ? "full-l2" : "l1-only", LookupCache::L1_WAYS, AllocationSize >> 20, Live, Cum, Bytes >> 20,
++                      TotalCacheSize >> 20);
+   }
+ 
+   VirtualMemSize = ctx->Config.VirtualMemSize;
+diff --git a/FEXCore/Source/Interface/Core/LookupCache.h b/FEXCore/Source/Interface/Core/LookupCache.h
+index 639ddd5..2a38b89 100644
+--- a/FEXCore/Source/Interface/Core/LookupCache.h
++++ b/FEXCore/Source/Interface/Core/LookupCache.h
+@@ -187,13 +187,15 @@ public:
+     uintptr_t GuestCode;
+   };
+ 
+-  // XOR-fold upper RIP bits above the 128K-entry (2MB) L1 ceiling into the low
+-  // index bits so multiple 2MB code regions aliasing modulo 128K entries do not
+-  // thrash the direct-mapped L1 (noticeable when L2 is disabled on iOS).
+-  constexpr static unsigned L1HashShift = 17;
++  constexpr static size_t L1_WAYS = 2;
+ 
+-  static size_t L1Index(uint64_t Address, uintptr_t Mask) {
+-    return (Address ^ (Address >> L1HashShift)) & Mask;
++  // XOR-fold upper RIP bits above the 64K-set (128K-entry / 2MB) 2-way L1 ceiling
++  // into the set index so multiple 2MB code regions do not thrash L1 (noticeable when
++  // L2 is disabled on iOS).
++  constexpr static unsigned L1HashShift = 16;
++
++  static size_t L1SetBase(uint64_t Address, uintptr_t EntriesMask) {
++    return ((Address ^ (Address >> L1HashShift)) & (EntriesMask >> 1)) << 1;
+   }
+ 
+   LookupCache(FEXCore::Context::ContextImpl* CTX);
+@@ -207,10 +209,14 @@ public:
+   }
+ 
+   uintptr_t FindBlock(FEXCore::Core::InternalThreadState* Thread, uint64_t Address) {
+-    // Try L1, no lock needed
+-    auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[L1Index(Address, L1PointerMask)];
+-    if (L1Entry.GuestCode == Address) {
+-      return L1Entry.HostCode;
++    // Try 2-way L1, no lock needed
++    auto* L1Entries = reinterpret_cast<LookupCacheEntry*>(L1Pointer);
++    const size_t Base = L1SetBase(Address, L1PointerMask);
++    if (L1Entries[Base].GuestCode == Address) {
++      return L1Entries[Base].HostCode;
++    }
++    if (L1Entries[Base + 1].GuestCode == Address) {
++      return L1Entries[Base + 1].HostCode;
+     }
+ 
+     // L2 and L3 need to be locked
+@@ -235,9 +241,8 @@ public:
+           auto BlockPointers = reinterpret_cast<LookupCacheEntry*>(LocalPagePointer);
+ 
+           if (BlockPointers[PageOffset].GuestCode == Address) {
+-            L1Entry.GuestCode = Address;
+-            L1Entry.HostCode = BlockPointers[PageOffset].HostCode;
+-            HostPtr = L1Entry.HostCode;
++            HostPtr = BlockPointers[PageOffset].HostCode;
++            InsertL1(Address, HostPtr);
+           }
+         }
+       }
+@@ -364,16 +369,18 @@ public:
+     // code it runs, failed one launch in three). Entries past the current size were decommitted when
+     // the cache shrank.
+     for (size_t Entries = DynamicL1Cache() ? MIN_L1_ENTRIES : L1PointerMask + 1; Entries <= L1PointerMask + 1; Entries <<= 1) {
+-      auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[L1Index(Address, Entries - 1)];
++      auto* Set = &reinterpret_cast<LookupCacheEntry*>(L1Pointer)[L1SetBase(Address, Entries - 1)];
+ #else
+     {
+-      auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[L1Index(Address, L1PointerMask)];
++      auto* Set = &reinterpret_cast<LookupCacheEntry*>(L1Pointer)[L1SetBase(Address, L1PointerMask)];
+ #endif
+-      if (L1Entry.GuestCode == Address) {
+-        L1Entry.GuestCode = 0;
+-        // Leave L1Entry.HostCode as is, so that concurrent lookups won't read a null pointer
+-        // This is a soft guarantee for cross thread invalidation, as atomics are not used
+-        // and it hasn't been thoroughly tested
++      for (size_t Way = 0; Way < L1_WAYS; ++Way) {
++        if (Set[Way].GuestCode == Address) {
++          Set[Way].GuestCode = 0;
++          // Leave HostCode as is, so that concurrent lookups won't read a null pointer
++          // This is a soft guarantee for cross thread invalidation, as atomics are not used
++          // and it hasn't been thoroughly tested
++        }
+       }
+     }
+ 
+@@ -427,7 +434,7 @@ public:
+     return L1Pointer;
+   }
+   uintptr_t GetScaledL1PointerMask() const {
+-    return L1PointerMask << FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry));
++    return (L1PointerMask >> 1) << (FEXCore::ilog2(sizeof(LookupCache::LookupCacheEntry)) + 1);
+   }
+   uintptr_t GetPagePointer() const {
+     // ml606: publish NULL when there is no L2 region. The JIT never loads
+@@ -452,15 +459,46 @@ public:
+   }
+ 
+ private:
++  void InsertL1(uint64_t Address, uintptr_t HostCode) {
++    auto* Entries = reinterpret_cast<LookupCacheEntry*>(L1Pointer);
++    const size_t Base = L1SetBase(Address, L1PointerMask);
++    auto& Way0 = Entries[Base];
++    auto& Way1 = Entries[Base + 1];
++    if (Way0.GuestCode == Address) {
++      Way0.HostCode = HostCode;
++      return;
++    }
++    if (Way1.GuestCode == Address) {
++      Way1.HostCode = HostCode;
++      return;
++    }
++    if (Way0.GuestCode == 0) {
++      Way0.HostCode = HostCode;
++      std::atomic_signal_fence(std::memory_order_release);
++      Way0.GuestCode = Address;
++      return;
++    }
++    if (Way1.GuestCode == 0) {
++      Way1.HostCode = HostCode;
++      std::atomic_signal_fence(std::memory_order_release);
++      Way1.GuestCode = Address;
++      return;
++    }
++    Way1.HostCode = Way0.HostCode;
++    std::atomic_signal_fence(std::memory_order_release);
++    Way1.GuestCode = Way0.GuestCode;
++    Way0.HostCode = HostCode;
++    std::atomic_signal_fence(std::memory_order_release);
++    Way0.GuestCode = Address;
++  }
++
+   void CacheBlockMapping(uint64_t Address, const GuestToHostMap::BlockEntry& Entry, bool L1Only, const LookupCacheBaseLockToken& lk) {
+     for (const auto& CodePage : Entry.CodePages) {
+       CachedCodePages[CodePage >> 12].insert(Address);
+     }
+ 
+     // Do L1
+-    auto& L1Entry = reinterpret_cast<LookupCacheEntry*>(L1Pointer)[L1Index(Address, L1PointerMask)];
+-    L1Entry.GuestCode = Address;
+-    L1Entry.HostCode = Entry.HostCode;
++    InsertL1(Address, Entry.HostCode);
+ 
+     if (!DisableL2Cache() && !L1Only) {
+       // Do ful map
