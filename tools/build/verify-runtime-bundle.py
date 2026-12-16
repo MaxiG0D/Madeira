@@ -48,6 +48,8 @@ APP_MARKERS = (
     b"env.MADEIRA_FEX_ALIGNED_SKIP",
     b"env.DXMT_ASYNC_PSO",
     b"env.DXMT_EVENT_QUERY_BACKOFF",
+    b"env.DXMT_IOS_HDR",
+    b"[ios-hdr]",
     b"env.MADEIRA_STACK_TIMER",
 )
 

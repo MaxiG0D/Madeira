@@ -80,7 +80,8 @@ def build_healthy_entries() -> dict[str, bytes]:
             b"env.MADEIRA_VA_FAST_SCAN\0env.MADEIRA_BUILTIN_VPN\0"
             b"env.MADEIRA_AUTO_JIT\0Default 2048\0env.MADEIRA_QPC_X64\0env.MADEIRA_SRW_X64\0"
             b"env.MADEIRA_CRT_X64\0env.MADEIRA_FEX_ALIGNED_SKIP\0"
-            b"env.DXMT_ASYNC_PSO\0env.DXMT_EVENT_QUERY_BACKOFF\0env.MADEIRA_STACK_TIMER\0"
+            b"env.DXMT_ASYNC_PSO\0env.DXMT_EVENT_QUERY_BACKOFF\0"
+            b"env.DXMT_IOS_HDR\0[ios-hdr]\0env.MADEIRA_STACK_TIMER\0"
         ),
         "PlugIns/MadeiraJITHelper.appex/Info.plist": b"<plist/>",
         "PlugIns/MadeiraMemoryHost.appex/Info.plist": b"<plist/>",

@@ -1144,6 +1144,23 @@ OVERLAY = {
                         "Flush(), then yields (16 polls) and sleeps 100 us (NtDelayExecution) outside device mutexes "
                         "while skipping redundant Flush() calls when no dirty ops are queued. 0: restore legacy "
                         "flush-per-poll spin. Read once per session."},
+    "env.DXMT_IOS_HDR": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Native iOS HDR / Extended Dynamic Range (EDR) output",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0014-dxmt-ios-hdr.patch"],
+                "note": "Default 1: reports live iOS UIScreen EDR headroom and Display P3/sRGB gamut primaries "
+                        "to DXGI/NVAPI, enables CAMetalLayer extended dynamic range output via linear BT.2020 "
+                        "(kCGColorSpaceExtendedLinearITUR_2020), and promotes 10-bit packed swapchain formats "
+                        "(RGB10A2Unorm/BGR10A2Unorm) to RGBA16Float on iOS. "
+                        "0: restore the SDR-only 1.0 display stub. Read once per session."},
+    "env.DXMT_IOS_HDR_REF_NITS": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "iOS HDR SDR-white reference nits",
+                "kind": "int", "default": "100",
+                "sources": ["build/dxmt-patches/0014-dxmt-ios-hdr.patch"],
+                "note": "Default 100 (clamped 40..400): maps N nits in HDR10/PQ (or scRGB) content to 1.0x current "
+                        "iPad/iPhone SDR white in linear BT.2020 EDR space before smooth highlight roll-off above 75% "
+                        "of live currentEDRHeadroom. Lower values brighten overall HDR exposure; higher values dim it. "
+                        "Read once per session."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
