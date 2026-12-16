@@ -1022,14 +1022,14 @@ OVERLAY = {
                         "100 ms now goes before such a paint. 0: the strict order, as before. Read once per app run."},
     # madeira-bcd: lean periodic diagnostics (build/ntdll-unix/server_ios.c, virtual_ios.c).
     "env.MADEIRA_LEAN_DIAG": {"category": "Debugging / logs", "title": "Lean diagnostics (no thread-suspending samplers)",
-                "kind": "bool", "default": "0",
+                "kind": "bool", "default": "1",
                 "sources": ["build/ntdll-unix/server_ios.c", "build/ntdll-unix/virtual_ios.c"],
-                "note": "1: the samplers that suspend threads stop ([thread-sample] bursts every 20 s, the guest RIP "
+                "note": "Default on. The samplers that suspend threads stay off ([thread-sample] bursts every 20 s, the guest RIP "
                         "profile behind [rip-profile] and [cpu-split], [wprof]); the warmer's address-space walks "
                         "([phys-map], slot and window inventory) run every ~10 min instead of every minute, its zone "
                         "check and allocation probe every minute instead of every 2 s; mprotect_exec's per-call ERR "
                         "line is kept for the first 200 calls, then every 1000th. [xp], [xp-t], [xp-api] and "
-                        "[sync-census] keep their rates. Off (default): every diagnostic as before. Read at session start."},
+                        "[sync-census] keep their rates. 0: re-enable every periodic diagnostic. Read at session start."},
     # madeira-bcd: the runtime's native helper threads at utility QoS (build/ntdll-unix/thread_ios.c).
     "env.MADEIRA_ECO_NATIVE": {"category": "Wine core (ntdll)", "title": "Runtime helper threads on efficiency cores",
                 "kind": "bool", "default": "0",
@@ -1101,13 +1101,66 @@ OVERLAY = {
     # DXMT DynamicBuffer retired-name keep policy (dxmt, build/dxmt-patches/0002-dxmt-dynamic-keep-default.patch).
     "env.DXMT_DYN_KEEP": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Retained retired names per dynamic buffer",
-                "kind": "int", "default": "1024",
+                "kind": "int", "default": "2048",
                 "sources": ["dxmt/src/dxmt/dxmt_dynamic.cpp"],
-                "note": "Default 1024 (bounded per buffer by DXMT_DYN_KEEP_KB, default 4096 KB; minimum 64). "
+                "note": "Default 2048 (bounded per buffer by DXMT_DYN_KEEP_KB, default 16384 KB; minimum 64). "
                         "Keeps retired Metal buffer allocations for hot dynamic constant/vertex buffers instead of "
                         "trimming back to 64 every time the GPU catches up, avoiding thousands of fresh MTLBuffer "
                         "allocations per second and the O(depth) census walk. 0: legacy 64-entry trim and per-instance "
                         "census. Read once per program."},
+    "env.DXMT_DYN_KEEP_KB": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Per-buffer memory budget for retired dynamic buffers (KB)",
+                "kind": "int", "default": "16384",
+                "sources": ["dxmt/src/dxmt/dxmt_dynamic.cpp"],
+                "note": "Default 16384 KB (16 MB cap per DynamicBuffer; minimum 64 allocations). "
+                        "Caps total retired Metal allocation bytes kept by DXMT_DYN_KEEP. Read once per program."},
+    "env.DXMT_CLEAR_DISCARD_STORE": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Discard dead render-target stores before folded clears and full-target clear passes",
+                "kind": "bool", "default": "1",
+                "sources": ["dxmt/src/dxmt/dxmt_context.cpp", "build/dxmt-patches/0010-dxmt-clear-discard-store-opt.patch"],
+                "note": "Default 1 (all architectures: both 32-bit and 64-bit). Drops redundant Metal color/depth/stencil "
+                        "stores when a preceding render pass is overwritten by a subsequent Render -> Clear or "
+                        "Clear-folded full-target Render pass (storeAction DontCare). 0: keep redundant stores."},
+    "env.DXMT_BC_DIAG": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Enable BC format census and [bc-stream] logging on native-BC GPUs",
+                "kind": "bool", "default": "0",
+                "sources": ["build/dxmt-patches/0011-dxmt-bc-diag-native-gate.patch"],
+                "note": "Default 0 on GPUs with hardware BC support (M1/M2/M3/M4/M5): skips per-resource and "
+                        "per-UpdateSubresource/CopyResource BC diagnostic counters and periodic [bc-stream] logs. "
+                        "1: re-enable BC diagnostics on native-BC devices (always active when supportsBCTextureCompression is false)."},
+    "env.DXMT_ASYNC_PSO": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Async non-blocking graphics PSO compilation",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0012-dxmt-async-pso.patch"],
+                "note": "Default 1: skips rasterized graphics draws while a newly encountered Metal PSO compiles "
+                        "asynchronously on DXMT's worker thread pool (avoiding 70-160 ms shader compilation stutters; "
+                        "compute and stream-output passes stay synchronous). 0: block the encoder thread until each "
+                        "PSO finishes compiling."},
+    "env.DXMT_EVENT_QUERY_BACKOFF": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Escalate yield/sleep backoff on stalled D3D11 event query polls",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0013-dxmt-event-query-spin-backoff.patch"],
+                "note": "Default 1: after 64 pending GetData() polls on a D3D11 event/timestamp query, forces one "
+                        "Flush(), then yields (16 polls) and sleeps 100 us (NtDelayExecution) outside device mutexes "
+                        "while skipping redundant Flush() calls when no dirty ops are queued. 0: restore legacy "
+                        "flush-per-poll spin. Read once per session."},
+    "env.DXMT_IOS_HDR": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "Native iOS HDR / Extended Dynamic Range (EDR) output",
+                "kind": "bool", "default": "1",
+                "sources": ["build/dxmt-patches/0014-dxmt-ios-hdr.patch"],
+                "note": "Default 1: reports live iOS UIScreen EDR headroom and Display P3/sRGB gamut primaries "
+                        "to DXGI/NVAPI, enables CAMetalLayer extended dynamic range output via linear BT.2020 "
+                        "(kCGColorSpaceExtendedLinearITUR_2020), and promotes 10-bit packed swapchain formats "
+                        "(RGB10A2Unorm/BGR10A2Unorm) to RGBA16Float on iOS. "
+                        "0: restore the SDR-only 1.0 display stub. Read once per session."},
+    "env.DXMT_IOS_HDR_REF_NITS": {"category": "Direct3D 9/10/11 (DXMT)",
+                "title": "iOS HDR SDR-white reference nits",
+                "kind": "int", "default": "100",
+                "sources": ["build/dxmt-patches/0014-dxmt-ios-hdr.patch"],
+                "note": "Default 100 (clamped 40..400): maps N nits in HDR10/PQ (or scRGB) content to 1.0x current "
+                        "iPad/iPhone SDR white in linear BT.2020 EDR space before smooth highlight roll-off above 75% "
+                        "of live currentEDRHeadroom. Lower values brighten overall HDR exposure; higher values dim it. "
+                        "Read once per session."},
     # DXMT's Direct3D 9 index buffers read it (dxmt, build/dxmt-patches/0001-d3d9-index-range-per-draw.patch).
     "env.MADEIRA_D3D9_INDEX_RANGE": {"category": "Direct3D 9/10/11 (DXMT)",
                 "title": "Direct3D 9: upload only the index bytes a draw reads",
@@ -1387,8 +1440,8 @@ OVERLAY = {
              "choices": [("", "Off"), ("fit", "To the screen"), ("1.5", "1.5x"), ("2", "2x")]},
     # madeira-bcd Tier 1 & 2 performance and frame-generation options
     "env.MADEIRA_FEX_SECTION_SKIP": {"category": "x86 emulation (FEX)", "title": "Skip code invalidation for non-executable unmapped sections",
-                "kind": "bool", "default": "0", "sources": ["build/fex-patches/0004-windows-fex-section-skip.patch"],
-                "note": "Default off. 1: when an unmapped section view was never executable, FEX skips emulator code invalidation on unmap (preserving invalidation across sub-floor image windows). Read when each program starts."},
+                "kind": "bool", "default": "1", "sources": ["build/fex-patches/0004-windows-fex-section-skip.patch"],
+                "note": "Default on. When an unmapped section view was never executable, FEX skips emulator code invalidation on unmap (preserving invalidation across sub-floor image windows). 0: restore full invalidation on every unmap. Read when each program starts."},
     "env.MADEIRA_FEX_CALLRET_LEAN": {"category": "x86 emulation (FEX)", "title": "64-bit JIT: omit suspend check at CALL return site (experiment)",
                 "kind": "bool", "default": "0", "sources": ["build/fex-patches/0005-windows-fex-callret-lean.patch"],
                 "note": "Default off. 1: in the ARM64EC 64-bit JIT, CALL return landing sites skip repeating the suspend doorbell test because the callee and ARM64EC exits already check it. Read when each program starts."},
@@ -1484,6 +1537,54 @@ OVERLAY = {
     "sampler-cache": {"category": "Direct3D 12", "title": "Identical samplers share one Metal sampler",
                 "kind": "bool", "default": "1", "sources": ["madeira-d3d12/src/pe/madeira_d3d12.c"],
                 "note": "On by default. Caches up to 512 identical Metal sampler states per D3D12 device so repeated CreateSampler calls reuse the existing MTLSamplerState. 0: new sampler per call."},
+    "env.MADEIRA_SYNC_LEAN": {"category": "Wine core (ntdll)", "title": "Skip hot-path SRW, WaitOnAddress, and QPC telemetry",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/sync.c", "wine/dlls/ntdll/time.c"],
+                "note": "Default on. Drops the SRW lock history ring updates, [xp-api] WaitOnAddress/wake1/wakeAll counters, and the [xp-api-qpc] histogram on hot paths (locking semantics are unchanged). 0: restore those diagnostic counters. Read when a program starts."},
+    "env.MADEIRA_CS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for critical sections",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "Default on. Uncontended and recursive EnterCriticalSection, LeaveCriticalSection, and TryEnterCriticalSection stay inline in x64 JIT code instead of crossing into ARM64EC; contention and wakes still go to Wine's EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+    "env.MADEIRA_FEX_ALIGNED_SKIP": {"category": "x86 emulation (FEX)",
+                "title": "Skip code invalidation for non-executable freed/decommitted ranges",
+                "kind": "bool", "default": "1",
+                "sources": ["build/fex-patches/0008-windows-fex-aligned-skip.patch"],
+                "note": "Default 1: checks XIntervals, RWXIntervals, and iOS sub-floor windows under a shared lock in "
+                        "InvalidateAlignedInterval and skips global JIT invalidation for ordinary data VirtualFree / "
+                        "MEM_DECOMMIT calls. 0: invalidate every range. Read at process start."},
+    "env.MADEIRA_FEX_CB_DIAG": {"category": "x86 emulation (FEX)",
+                "title": "Enable FEX CompileBlock summary and HOTRIP diagnostics",
+                "kind": "bool", "default": "0",
+                "sources": ["build/fex-patches/0009-windows-fex-l1-2way-and-lean-cb.patch"],
+                "note": "Default 0: gates CompileBlock()'s cross-core atomic counters ([CB_SUMMARY], [HOT sum], and "
+                        "per-thread callret tracking) while keeping rpmalloc snapshot draining active. 1: re-enable "
+                        "CompileBlock summary logs. Read once per process."},
+    "env.MADEIRA_STACK_TIMER": {"category": "Debugging / logs",
+                "title": "Force unconditional 20 s all-thread stack dumps",
+                "kind": "bool", "default": "0",
+                "sources": ["app/Madeira/Winios/Winios.m"],
+                "note": "Default 0: Winios's 20 s stack sampler acts as a stalled-frame watchdog (skips while "
+                        "backgrounded or while frames advance, caps at 4 dumps per stall episode). 1: dump all "
+                        "thread stacks unconditionally every 20 s as before. Read once when compositor starts."},
+    "env.MADEIRA_TLS_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for TlsGetValue and TlsSetValue",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "Default on. Overwrites TlsGetValue and TlsSetValue x64 entry stubs in kernelbase so TLS "
+                        "indices below 64 are read/written inline in x64 JIT code (keeping TEB LastErrorValue=0 on "
+                        "valid indices) instead of crossing into ARM64EC code. 0: restore ARM64EC round trips. "
+                        "Read when a 64-bit program starts."},
+    "env.MADEIRA_CRT_X64": {"category": "Wine core (ntdll)", "title": "x64 fast paths for hot ucrtbase memory and math calls",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "Default on. Patches ucrtbase x64 entry stubs for overlap-safe memcpy/memmove (<=1024 B), "
+                        "memset (<=1024 B), isfinite/_finite, and SSE4.1 trunc/floor/ceil (float/double) so hot CRT "
+                        "calls stay in x64 JIT code instead of crossing ARM64EC. 0: restore ARM64EC stubs. "
+                        "Read when a 64-bit program starts."},
+    "env.MADEIRA_TID_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for GetCurrentThreadId",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c"],
+                "note": "On by default. Overwrites GetCurrentThreadId's x64 entry stubs in kernel32 and kernelbase with an inline TEB read (gs:[48h]) instead of crossing into ARM64EC code. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+    "env.MADEIRA_QPC_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for QueryPerformanceCounter",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c", "wine/dlls/ntdll/time.c"],
+                "note": "Default on. Computes 100 ns QPC ticks inline in x64 JIT code (rdtscp >> tsc_shift on 24 MHz and 1 GHz Apple Silicon (M1-M5 / A15-A19) + calibrated 1s offset window) instead of crossing into ARM64EC RtlQueryPerformanceCounter; automatically falls back on >= 1s sync boundary or when MADEIRA_SYNC_LEAN=0. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
+    "env.MADEIRA_SRW_X64": {"category": "Wine core (ntdll)", "title": "x64 fast path for exclusive and shared SRW locks",
+                "kind": "bool", "default": "1", "sources": ["wine/dlls/ntdll/cs_x64_fastpath.c", "wine/dlls/ntdll/sync.c"],
+                "note": "Default on (requires MADEIRA_SYNC_LEAN=1). Overwrites ntdll's RtlAcquire/Release/TryAcquireSRWLockExclusive and RtlAcquire/Release/TryAcquireSRWLockShared x64 FFS entries so uncontended exclusive and shared acquire/release/try stay inline in x64 JIT code while contended/waiter paths tail-call ARM64EC. Automatically skipped when MADEIRA_SYNC_LEAN=0 so SRW history ring stays active. 0: restore the ARM64EC round trip. Read when a 64-bit program starts."},
 }
 
 

@@ -1,0 +1,543 @@
+winemetal & presenter: native iOS linear BT.2020 EDR pipeline & gamut reporting (DXMT_IOS_HDR=1)
+
+Sample UIScreen potentialEDRHeadroom, currentEDRHeadroom, and Display P3 vs sRGB
+display gamut safely on the main thread (synchronous on initial display/EDR query,
+250 ms throttled dispatch_async refresh per-frame in _WMTQueryDisplaySettingForLayer),
+map WMTColorSpaceHDR_PQ to kCGColorSpaceExtendedLinearITUR_2020 on iOS so 100 nits
+(or DXMT_IOS_HDR_REF_NITS, clamped [40, 400]) maps directly to 1.0x current SDR
+white without BT.2408 203-nit dimming, decode PQ -> linear nits and apply a smooth
+75%..100% currentEDRHeadroom highlight shoulder in fs_present_quad (function constant
+0x106), promote 10-bit packed layer formats (RGB10A2Unorm/BGR10A2Unorm) to
+RGBA16Float for iOS CAMetalLayer compatibility, and keep DXMT_IOS_HDR=0 as SDR stub.
+
+diff --git a/src/dxmt/dxmt_command.metal b/src/dxmt/dxmt_command.metal
+--- a/src/dxmt/dxmt_command.metal
++++ b/src/dxmt/dxmt_command.metal
+@@ -364,6 +364,7 @@
+ constexpr constant uint kPresentFCIndex_WithHDRMetadata = 0x102;
+ constexpr constant uint kPresentFCIndex_BackbufferIsMS = 0x104;
+ constexpr constant uint kPresentFCIndex_GammaEnabled = 0x105;
++constexpr constant uint kPresentFCIndex_LinearEDROutput = 0x106;
+ 
+ constant bool present_backbuffer_size_matched [[function_constant(kPresentFCIndex_BackbufferSizeMatched)]];
+ constant bool present_backbuffer_is_srgb [[function_constant(kPresentFCIndex_BackbufferIsSRGB)]];
+@@ -372,6 +373,7 @@
+ constant bool present_backbuffer_is_ms [[function_constant(kPresentFCIndex_BackbufferIsMS)]];
+ constant bool present_backbuffer_is_not_ms = !present_backbuffer_is_ms;
+ constant bool present_gamma_enabled [[function_constant(kPresentFCIndex_GammaEnabled)]];
++constant bool present_linear_edr_output [[function_constant(kPresentFCIndex_LinearEDROutput)]];
+ 
+ constexpr sampler s(coord::normalized);
+ constexpr sampler gamma_sampler(coord::normalized, filter::linear, address::clamp_to_edge);
+@@ -434,7 +436,17 @@
+     output_rgb = pq_to_linear(maxRGB2) / pq_to_linear(maxRGB) * clamped;
+   }
+   output_rgb *= edr_scale;
+-  if (present_hdr_pq)
++  if (present_linear_edr_output) {
++    float max_edr = max(meta.max_display_luminance * 0.01f, 1.0f);
++    float peak = max3(output_rgb.x, output_rgb.y, output_rgb.z);
++    float knee = max_edr * 0.75f;
++    if (peak > knee) {
++      float range = max_edr - knee;
++      float excess = peak - knee;
++      float mapped = knee + range * (excess / (excess + range));
++      output_rgb *= (mapped / peak);
++    }
++  } else if (present_hdr_pq)
+     output_rgb = linear_to_pq(output_rgb);
+   else if (present_with_hdr_metadata)
+     output_rgb = output_rgb / 80;
+diff --git a/src/dxmt/dxmt_presenter.hpp b/src/dxmt/dxmt_presenter.hpp
+--- a/src/dxmt/dxmt_presenter.hpp
++++ b/src/dxmt/dxmt_presenter.hpp
+@@ -71,7 +71,7 @@
+   encodeCommands(WMT::CommandBuffer cmdbuf, WMT::Fence fence, WMT::Texture backbuffer, DXMTPresentMetadata metadata);
+ 
+ private:
+-  void buildRenderPipelineState(bool is_pq, bool with_hdr_metadata, bool is_ms, bool gamma_enable);
++  void buildRenderPipelineState(bool is_pq, bool with_hdr_metadata, bool is_ms, bool gamma_enable, bool linear_edr_output = false);
+ 
+   WMT::Device device_;
+   WMT::MetalLayer layer_;
+diff --git a/src/dxmt/dxmt_presenter.cpp b/src/dxmt/dxmt_presenter.cpp
+--- a/src/dxmt/dxmt_presenter.cpp
++++ b/src/dxmt/dxmt_presenter.cpp
+@@ -1,12 +1,35 @@
+ 
+ #include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
+ #include "Metal.hpp"
+ #include "dxmt_format.hpp"
+ #include "dxmt_presenter.hpp"
++#include "util_env.hpp"
+ #include "util_likely.hpp"
+ #include "dxmt_mem_census.hpp"
+ 
++#ifdef DXMT_IOS
++namespace {
++float iosHdrRefWhiteNits() {
++  static float cached = []() -> float {
++    const std::string v = dxmt::env::getEnvVar("DXMT_IOS_HDR_REF_NITS");
++    if (v.empty())
++      return 100.0f;
++    char *end = nullptr;
++    float parsed = std::strtof(v.c_str(), &end);
++    if (!end || end == v.c_str() || !std::isfinite(parsed))
++      return 100.0f;
++    return std::clamp(parsed, 40.0f, 400.0f);
++  }();
++  return cached;
++}
++} // namespace
++#endif
+ 
++
+ namespace dxmt {
+ 
+ Presenter::Presenter(WMT::Device device, WMT::MetalLayer layer, InternalCommandLibrary &lib, float scale_factor, uint8_t sample_count) :
+@@ -46,6 +69,13 @@
+   should_invalidated |= sample_count_ != sample_count;
+   sample_count_ = sample_count;
+   layer_props_.pixel_format = Forget_sRGB(format);
++#ifdef DXMT_IOS
++  /* iOS CAMetalLayer does not support 10-bit packed formats directly; present
++   * HDR10 swapchains through RGBA16Float while keeping the D3D11 backbuffer 10-bit. */
++  if (layer_props_.pixel_format == WMTPixelFormatRGB10A2Unorm ||
++      layer_props_.pixel_format == WMTPixelFormatBGR10A2Unorm)
++    layer_props_.pixel_format = WMTPixelFormatRGBA16Float;
++#endif
+   layer_props_.drawable_height = height;
+   layer_props_.drawable_width = width;
+   colorspace_ = colorspace;
+@@ -130,22 +160,47 @@
+   auto hdr_metadata = display_setting_version_ > 0 ? &display_hdr_metadata_
+                       : has_hdr_metadata_          ? &hdr_metadata_
+                                                    : nullptr;
++  bool linear_edr_output = false;
++#ifdef DXMT_IOS
++  linear_edr_output = is_hdr;
++#endif
+   if (unlikely(!pso_valid.test_and_set())) {
+     frame_presented_.wait(frame_requested_);
+-    buildRenderPipelineState(final_colorspace == WMTColorSpaceHDR_PQ, is_hdr && hdr_metadata != nullptr, sample_count_ > 1, gamma_version_ != 0);
++    buildRenderPipelineState(final_colorspace == WMTColorSpaceHDR_PQ, is_hdr && hdr_metadata != nullptr, sample_count_ > 1, gamma_version_ != 0, linear_edr_output);
+     layer_.setProps(layer_props_);
+     layer_.setColorSpace(final_colorspace);
+   }
+ 
+   DXMTPresentMetadata metadata;
+ 
+-  metadata.edr_scale = 1.0;
++  metadata.edr_scale = 1.0f;
+   metadata.max_content_luminance = 10000;
++#ifdef DXMT_IOS
++  /* On iOS, linear EDR output maps 1.0 to current SDR white; track live
++   * currentEDRHeadroom for soft highlight shoulder roll-off and scale nits
++   * directly into EDR space using DXMT_IOS_HDR_REF_NITS (default 100 nits). */
++  metadata.max_display_luminance = std::max(display_edr_value_.maximum_edr_color_component_value, 1.0f) * 100.0f;
++#else
+   metadata.max_display_luminance = display_edr_value_.maximum_potential_edr_color_component_value * 100;
++#endif
+ 
+   if (is_hdr) {
++#ifdef DXMT_IOS
++    float ref_nits = iosHdrRefWhiteNits();
++    if (final_colorspace == WMTColorSpaceHDR_PQ || hdr_metadata != nullptr)
++      metadata.edr_scale = 1.0f / ref_nits;
++    else
++      metadata.edr_scale = 80.0f / ref_nits;
++    static std::atomic<bool> logged{false};
++    if (!logged.exchange(true, std::memory_order_relaxed)) {
++      std::fprintf(stderr, "[ios-hdr] presenter linear EDR: cs=%d ref_nits=%.1f scale=%.5f cur_edr=%.2f\n",
++                   (int)final_colorspace, ref_nits, metadata.edr_scale,
++                   display_edr_value_.maximum_edr_color_component_value);
++    }
++#else
+     metadata.edr_scale = display_edr_value_.maximum_edr_color_component_value /
+                 display_edr_value_.maximum_potential_edr_color_component_value;
++#endif
+ 
+     if (hdr_metadata) {
+       metadata.max_content_luminance = std::max<uint32_t>(
+@@ -155,8 +210,10 @@
+     }
+   }
+ 
++#ifndef DXMT_IOS
+   if (final_colorspace == WMTColorSpaceHDR_scRGB)
+     metadata.edr_scale *= 0.8;
++#endif
+ 
+   return {metadata, ++frame_requested_, this};
+ }
+@@ -206,15 +263,16 @@
+ constexpr uint32_t kPresentFCIndex_BackbufferIsSRGB = 0x103;
+ constexpr uint32_t kPresentFCIndex_BackbufferIsMS = 0x104;
+ constexpr uint32_t kPresentFCIndex_GammaEnabled = 0x105;
++constexpr uint32_t kPresentFCIndex_LinearEDROutput = 0x106;
+ 
+ void
+-Presenter::buildRenderPipelineState(bool is_pq, bool with_hdr_metadata, bool is_ms, bool gamma_enable) {
++Presenter::buildRenderPipelineState(bool is_pq, bool with_hdr_metadata, bool is_ms, bool gamma_enable, bool linear_edr_output) {
+   auto pool = WMT::MakeAutoreleasePool();
+ 
+   auto library = lib_.getLibrary();
+ 
+   uint32_t true_data = true, false_data = false;
+-  WMTFunctionConstant constants[6];
++  WMTFunctionConstant constants[7];
+   constants[0].data.set(&true_data);
+   constants[0].type = WMTDataTypeBool;
+   constants[0].index = kPresentFCIndex_BackbufferSizeMatched;
+@@ -233,6 +291,9 @@
+   constants[5].data.set(gamma_enable ? &true_data : &false_data);
+   constants[5].type  = WMTDataTypeBool;
+   constants[5].index = kPresentFCIndex_GammaEnabled;
++  constants[6].data.set(linear_edr_output ? &true_data : &false_data);
++  constants[6].type = WMTDataTypeBool;
++  constants[6].index = kPresentFCIndex_LinearEDROutput;
+ 
+   WMT::Reference<WMT::Error> error;
+   auto vs_present_quad = library.newFunction("vs_present_quad");
+diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_unix.c
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -7,6 +7,8 @@
+ #include <sys/stat.h>
+ #include <string.h>
+ #include <stdlib.h>
++#include <math.h>
++#include <time.h>
+ #include <dlfcn.h>
+ #include <TargetConditionals.h>
+ #if TARGET_OS_IOS
+@@ -6554,7 +6556,13 @@
+     layer.displaySyncEnabled = props->display_sync_enabled;
+ #endif
+     layer.drawableSize = madeira_pfx_layer_size(layer, props->drawable_width, props->drawable_height);   /* madeira-bcd: present-fx: the enlarged size where it upscales; else the size given, as before */
+-    layer.pixelFormat = to_metal_pixel_format(props->pixel_format);
++    enum WMTPixelFormat layer_fmt = props->pixel_format;
++#if TARGET_OS_IOS
++    if (layer_fmt == WMTPixelFormatRGB10A2Unorm ||
++        layer_fmt == WMTPixelFormatBGR10A2Unorm)
++      layer_fmt = WMTPixelFormatRGBA16Float;
++#endif
++    layer.pixelFormat = to_metal_pixel_format(layer_fmt);
+   });
+   return STATUS_SUCCESS;
+ }
+@@ -7569,8 +7577,182 @@
+   }
+   params->ret_read = read;
+   return STATUS_SUCCESS;
++}
++
++#if TARGET_OS_IOS
++/* DXMT_IOS_HDR = 1 (default) enables native iOS Extended Dynamic Range (EDR)
++ * display reporting, gamut primaries, and CAMetalLayer HDR colorspace wiring;
++ * DXMT_IOS_HDR = 0 restores the SDR-only 1.0 stub. */
++static atomic_int g_ios_hdr_enabled = -1;
++static atomic_int g_ios_edr_initialized = 0;
++static atomic_int g_ios_edr_refresh_inflight = 0;
++static atomic_int g_ios_edr_gamut_p3 = 1;
++static atomic_uint_least64_t g_ios_edr_current_bits = 0;
++static atomic_uint_least64_t g_ios_edr_potential_bits = 0;
++static atomic_uint_least64_t g_ios_edr_last_refresh_ns = 0;
++
++static inline uint64_t
++madeira_ios_double_to_bits(double v) {
++  uint64_t bits = 0;
++  _Static_assert(sizeof(double) == sizeof(uint64_t), "double must be 64-bit");
++  memcpy(&bits, &v, sizeof(bits));
++  return bits;
++}
++
++static inline double
++madeira_ios_bits_to_double(uint64_t bits) {
++  double v = 1.0;
++  memcpy(&v, &bits, sizeof(v));
++  return v;
+ }
+ 
++static inline double
++madeira_ios_sanitize_edr(double v) {
++  if (!isfinite(v) || v < 1.0)
++    return 1.0;
++  if (v > 16.0)
++    return 16.0;
++  return v;
++}
++
++static int
++madeira_ios_hdr_enabled(void) {
++  int cached = atomic_load_explicit(&g_ios_hdr_enabled, memory_order_acquire);
++  if (cached >= 0)
++    return cached;
++  const char *e = getenv("DXMT_IOS_HDR");
++  int enabled = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
++  int expected = -1;
++  if (atomic_compare_exchange_strong_explicit(
++          &g_ios_hdr_enabled, &expected, enabled, memory_order_acq_rel, memory_order_acquire)) {
++    fprintf(stderr, "[ios-hdr] iOS HDR/EDR %s (env.DXMT_IOS_HDR=%s)\n",
++            enabled ? "enabled" : "disabled", e ? e : "default");
++  } else {
++    enabled = expected;
++  }
++  return enabled;
++}
++
++static uint64_t
++madeira_ios_monotonic_ns(void) {
++  struct timespec ts;
++  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++    return 0;
++  return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
++}
++
++static UIScreen *
++madeira_ios_screen_for_layer(CAMetalLayer *layer) {
++  for (CALayer *cur = layer; cur; cur = cur.superlayer) {
++    id del = cur.delegate;
++    if ([del isKindOfClass:[UIView class]]) {
++      UIWindow *win = ((UIView *)del).window;
++      if (win && win.windowScene && win.windowScene.screen)
++        return win.windowScene.screen;
++    }
++  }
++  UIApplication *app = [UIApplication sharedApplication];
++  UIScreen *fallback = nil;
++  for (UIScene *scene in app.connectedScenes) {
++    if (![scene isKindOfClass:[UIWindowScene class]])
++      continue;
++    UIWindowScene *ws = (UIWindowScene *)scene;
++    if (!ws.screen)
++      continue;
++    if (ws.activationState == UISceneActivationStateForegroundActive)
++      return ws.screen;
++    if (!fallback)
++      fallback = ws.screen;
++  }
++  return fallback ? fallback : [UIScreen mainScreen];
++}
++
++static void
++madeira_ios_edr_sample_on_main(CAMetalLayer *layer) {
++  UIScreen *screen = madeira_ios_screen_for_layer(layer);
++  double cur = 1.0;
++  double pot = 1.0;
++  int p3 = 1;
++  if (screen) {
++    cur = madeira_ios_sanitize_edr((double)screen.currentEDRHeadroom);
++    pot = madeira_ios_sanitize_edr((double)screen.potentialEDRHeadroom);
++    if (pot < cur)
++      pot = cur;
++    p3 = (screen.traitCollection.displayGamut == UIDisplayGamutP3) ? 1 : 0;
++  }
++  atomic_store_explicit(&g_ios_edr_current_bits, madeira_ios_double_to_bits(cur), memory_order_release);
++  atomic_store_explicit(&g_ios_edr_potential_bits, madeira_ios_double_to_bits(pot), memory_order_release);
++  atomic_store_explicit(&g_ios_edr_gamut_p3, p3, memory_order_release);
++  atomic_store_explicit(&g_ios_edr_last_refresh_ns, madeira_ios_monotonic_ns(), memory_order_release);
++  atomic_store_explicit(&g_ios_edr_initialized, 1, memory_order_release);
++
++  /* Main-thread-only state for capped change logging. */
++  static double last_logged_cur = -1.0;
++  static double last_logged_pot = -1.0;
++  static int logged_count = 0;
++  if (logged_count < 16 &&
++      (last_logged_cur < 0.0 || fabs(cur - last_logged_cur) >= 0.05 || fabs(pot - last_logged_pot) >= 0.05)) {
++    last_logged_cur = cur;
++    last_logged_pot = pot;
++    logged_count++;
++    fprintf(stderr, "[ios-hdr] edr headroom: cur=%.2f pot=%.2f gamut=%s\n",
++            cur, pot, p3 ? "DisplayP3" : "sRGB");
++  }
++}
++
++static void
++madeira_ios_edr_get_cached(double *cur_out, double *pot_out, int *p3_out) {
++  if (!atomic_load_explicit(&g_ios_edr_initialized, memory_order_acquire)) {
++    if (cur_out) *cur_out = 1.0;
++    if (pot_out) *pot_out = 1.0;
++    if (p3_out) *p3_out = 1;
++    return;
++  }
++  double cur = madeira_ios_sanitize_edr(
++      madeira_ios_bits_to_double(atomic_load_explicit(&g_ios_edr_current_bits, memory_order_acquire)));
++  double pot = madeira_ios_sanitize_edr(
++      madeira_ios_bits_to_double(atomic_load_explicit(&g_ios_edr_potential_bits, memory_order_acquire)));
++  if (pot < cur)
++    pot = cur;
++  if (cur_out) *cur_out = cur;
++  if (pot_out) *pot_out = pot;
++  if (p3_out) *p3_out = atomic_load_explicit(&g_ios_edr_gamut_p3, memory_order_acquire);
++}
++
++static void
++madeira_ios_edr_refresh_sync(CAMetalLayer *layer) {
++  if ([NSThread isMainThread]) {
++    madeira_ios_edr_sample_on_main(layer);
++    return;
++  }
++  execute_on_main(^{
++    madeira_ios_edr_sample_on_main(layer);
++  });
++}
++
++static void
++madeira_ios_edr_refresh_async(CAMetalLayer *layer) {
++  uint64_t now = madeira_ios_monotonic_ns();
++  uint64_t prev = atomic_load_explicit(&g_ios_edr_last_refresh_ns, memory_order_acquire);
++  if (atomic_load_explicit(&g_ios_edr_initialized, memory_order_acquire) &&
++      now != 0 && prev != 0 && now - prev < 250000000ULL)
++    return;
++  int expected = 0;
++  if (!atomic_compare_exchange_strong_explicit(
++          &g_ios_edr_refresh_inflight, &expected, 1, memory_order_acq_rel, memory_order_acquire))
++    return;
++  if ([NSThread isMainThread]) {
++    madeira_ios_edr_sample_on_main(layer);
++    atomic_store_explicit(&g_ios_edr_refresh_inflight, 0, memory_order_release);
++    return;
++  }
++  dispatch_async(dispatch_get_main_queue(), ^{
++    madeira_ios_edr_sample_on_main(layer);
++    atomic_store_explicit(&g_ios_edr_refresh_inflight, 0, memory_order_release);
++  });
++}
++#endif
++
+ CFStringRef
+ GetColorSpaceName(enum WMTColorSpace colorspace) {
+   switch (colorspace) {
+@@ -7582,7 +7764,14 @@
+   case WMTColorSpaceBT2020:
+     return kCGColorSpaceITUR_2020_sRGBGamma;
+   case WMTColorSpaceHDR_PQ:
++#if TARGET_OS_IOS
++    /* Apple CoreGraphics treats kCGColorSpaceITUR_2100_PQ as non-extended range
++     * with a 203-nit reference white (~0.49 at 100 nits). Use extended linear
++     * BT.2020 on iOS so fs_present_quad maps 100 nits directly to 1.0x SDR white. */
++    return kCGColorSpaceExtendedLinearITUR_2020;
++#else
+     return kCGColorSpaceITUR_2100_PQ;
++#endif
+   default:
+     return nil;
+   }
+@@ -7617,7 +7806,20 @@
+     return STATUS_SUCCESS;
+   execute_on_main(^{
+     layer.colorspace = ref;
++#if TARGET_OS_IOS
++    BOOL wants_edr = madeira_ios_hdr_enabled() ? WMT_COLORSPACE_IS_HDR(colorspace) : NO;
++    layer.wantsExtendedDynamicRangeContent = wants_edr;
++    if (madeira_ios_hdr_enabled())
++      madeira_ios_edr_sample_on_main(layer);
++    if (wants_edr) {
++      double cur = 1.0, pot = 1.0;
++      madeira_ios_edr_get_cached(&cur, &pot, NULL);
++      fprintf(stderr, "[ios-hdr] layer=%p colorspace=%d wantsEDR=1 cur=%.2f pot=%.2f\n",
++              (void *)layer, (int)colorspace, cur, pot);
++    }
++#else
+     layer.wantsExtendedDynamicRangeContent = WMT_COLORSPACE_IS_HDR(colorspace);
++#endif
+     CGColorSpaceRelease(ref);
+   });
+   params->ret = true;
+@@ -7724,9 +7926,42 @@
+   struct WMTDisplayDescription *desc_out = params->arg.ptr;
+ #if TARGET_OS_IOS
+   (void)params;
+-  desc_out->maximum_edr_color_component_value = 1.0;
+-  desc_out->maximum_reference_edr_color_component_value = 0.0;
+-  desc_out->maximum_potential_edr_color_component_value = 1.0;
++  if (madeira_ios_hdr_enabled()) {
++    if (!atomic_load_explicit(&g_ios_edr_initialized, memory_order_acquire))
++      madeira_ios_edr_refresh_sync(nil);
++    else
++      madeira_ios_edr_refresh_async(nil);
++    double cur = 1.0, pot = 1.0;
++    int p3 = 1;
++    madeira_ios_edr_get_cached(&cur, &pot, &p3);
++    if (p3) {
++      desc_out->red_primaries[0] = 0.680f;   desc_out->red_primaries[1] = 0.320f;
++      desc_out->green_primaries[0] = 0.265f; desc_out->green_primaries[1] = 0.690f;
++      desc_out->blue_primaries[0] = 0.150f;  desc_out->blue_primaries[1] = 0.060f;
++    } else {
++      desc_out->red_primaries[0] = 0.640f;   desc_out->red_primaries[1] = 0.330f;
++      desc_out->green_primaries[0] = 0.300f; desc_out->green_primaries[1] = 0.600f;
++      desc_out->blue_primaries[0] = 0.150f;  desc_out->blue_primaries[1] = 0.060f;
++    }
++    desc_out->white_points[0] = 0.3127f;
++    desc_out->white_points[1] = 0.3290f;
++    desc_out->maximum_edr_color_component_value = (float)cur;
++    desc_out->maximum_reference_edr_color_component_value = 0.0f;
++    desc_out->maximum_potential_edr_color_component_value = (float)pot;
++    static atomic_int logged_desc = 0;
++    if (atomic_exchange_explicit(&logged_desc, 1, memory_order_relaxed) == 0) {
++      fprintf(stderr, "[ios-hdr] display desc: gamut=%s cur=%.2f pot=%.2f\n",
++              p3 ? "DisplayP3" : "sRGB", cur, pot);
++    }
++  } else {
++    desc_out->red_primaries[0] = 0.640f;   desc_out->red_primaries[1] = 0.330f;
++    desc_out->green_primaries[0] = 0.300f; desc_out->green_primaries[1] = 0.600f;
++    desc_out->blue_primaries[0] = 0.150f;  desc_out->blue_primaries[1] = 0.060f;
++    desc_out->white_points[0] = 0.3127f;   desc_out->white_points[1] = 0.3290f;
++    desc_out->maximum_edr_color_component_value = 1.0f;
++    desc_out->maximum_reference_edr_color_component_value = 0.0f;
++    desc_out->maximum_potential_edr_color_component_value = 1.0f;
++  }
+ #else
+   CGDirectDisplayID display_id = params->handle;
+   ColorSyncProfileRef profile = ColorSyncProfileCreateWithDisplayID(display_id);
+@@ -7764,7 +7999,19 @@
+   value->maximum_edr_color_component_value = 1.0;
+   value->maximum_potential_edr_color_component_value = 1.0;
+ 
+-#if !TARGET_OS_IOS
++#if TARGET_OS_IOS
++  if (madeira_ios_hdr_enabled()) {
++    if (!atomic_load_explicit(&g_ios_edr_initialized, memory_order_acquire))
++      madeira_ios_edr_refresh_sync(layer);
++    else
++      madeira_ios_edr_refresh_async(layer);
++    double cur = 1.0, pot = 1.0;
++    madeira_ios_edr_get_cached(&cur, &pot, NULL);
++    value->maximum_edr_color_component_value =
++        (layer && layer.wantsExtendedDynamicRangeContent) ? (float)cur : 1.0f;
++    value->maximum_potential_edr_color_component_value = (float)pot;
++  }
++#else
+   if (![layer.delegate isKindOfClass:NSView.class])
+     return STATUS_SUCCESS;
+ 
+@@ -7883,7 +8130,23 @@
+ 
+   params->version = 0;
+ #if TARGET_OS_IOS
+-  (void)layer;
++  if (madeira_ios_hdr_enabled()) {
++    madeira_ios_edr_refresh_async(layer);
++    struct DisplaySetting *setting = &g_display_settings[1];
++    if (hdr_metadata_out)
++      *hdr_metadata_out = setting->hdr_metadata;
++    params->version = setting->version;
++    params->colorspace = setting->colorspace;
++    double cur = 1.0, pot = 1.0;
++    madeira_ios_edr_get_cached(&cur, &pot, NULL);
++    params->edr_value.maximum_edr_color_component_value =
++        (layer && layer.wantsExtendedDynamicRangeContent) ? (float)cur : 1.0f;
++    params->edr_value.maximum_potential_edr_color_component_value = (float)pot;
++  } else {
++    params->colorspace = 0;
++    params->edr_value.maximum_edr_color_component_value = 1.0f;
++    params->edr_value.maximum_potential_edr_color_component_value = 1.0f;
++  }
+   return STATUS_SUCCESS;
+ #else
+   if (![layer.delegate isKindOfClass:NSView.class])

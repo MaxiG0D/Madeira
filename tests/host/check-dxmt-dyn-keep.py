@@ -43,9 +43,11 @@ check("0002 touches only src/dxmt/dxmt_dynamic.cpp",
 
 added = "\n".join(l[1:] for l in patch_text.splitlines() if l.startswith("+") and not l.startswith("+++"))
 removed = "\n".join(l[1:] for l in patch_text.splitlines() if l.startswith("-") and not l.startswith("---"))
-check("0002 flips DXMT_DYN_KEEP unset default from 0 to 1024",
+check("0002 flips DXMT_DYN_KEEP unset default from 0 to 2048 and KB from 4096 to 16384",
       "v.empty() ? 0 : std::strtol" in removed
-      and "v.empty() ? 1024 : std::strtol" in added)
+      and "v.empty() ? 2048 : std::strtol" in added
+      and "v.empty() ? 4096 : std::strtol" in removed
+      and "v.empty() ? 16384 : std::strtol" in added)
 
 dxmt_dir = R / "dxmt"
 dyn_cpp = dxmt_dir / "src/dxmt/dxmt_dynamic.cpp"
@@ -125,9 +127,9 @@ int main(int argc, char** argv) {{
                     return {int(k): int(v) for line in r.stdout.strip().splitlines()
                             for k, v in [line.split("=", 1)]}
 
-                got_default = eval_lengths({}, [0, 256, 1024, 4096, 65536, 1048576])
-                check("unset env defaults dynKeepFor to 1024 (256B..4KB) and 64 (>=64KB)",
-                      got_default == {0: 1024, 256: 1024, 1024: 1024, 4096: 1024, 65536: 64, 1048576: 64})
+                got_default = eval_lengths({}, [0, 256, 1024, 4096, 8192, 65536, 1048576])
+                check("unset env defaults dynKeepFor to 2048 (<=8KB), 256 (64KB), and 64 (>=256KB)",
+                      got_default == {0: 2048, 256: 2048, 1024: 2048, 4096: 2048, 8192: 2048, 65536: 256, 1048576: 64})
 
                 got_zero = eval_lengths({"DXMT_DYN_KEEP": "0"}, [256, 65536])
                 check("DXMT_DYN_KEEP=0 disables keep (returns 0)",
@@ -139,9 +141,9 @@ int main(int argc, char** argv) {{
                       got_custom == {256: 2048, 4096: 256, 65536: 64})
 
                 got_neg = eval_lengths({"DXMT_DYN_KEEP": "-5"}, [256])
-                got_huge = eval_lengths({"DXMT_DYN_KEEP": "100000"}, [16, 256])
+                got_huge = eval_lengths({"DXMT_DYN_KEEP": "100000"}, [16, 256, 4096])
                 check("dynKeepFor clamps negative to 0 and >65536 to 65536/budget",
-                      got_neg == {256: 0} and got_huge == {16: 65536, 256: 16384})
+                      got_neg == {256: 0} and got_huge == {16: 65536, 256: 65536, 4096: 4096})
 else:
     print("note: dxmt submodule not checked out; patch-text checks ran")
 
@@ -157,8 +159,8 @@ if dll.is_file():
 catalog_path = R / "app/Madeira/ConfigCatalog.generated.swift"
 catalog = catalog_path.read_text(encoding="utf-8")
 m_cat = re.search(r'ConfigOption\(key:\s*"env\.DXMT_DYN_KEEP".*?\)', catalog)
-check('ConfigCatalog.generated.swift lists env.DXMT_DYN_KEEP with defaultValue "1024"',
-      m_cat is not None and 'defaultValue: "1024"' in m_cat.group(0))
+check('ConfigCatalog.generated.swift lists env.DXMT_DYN_KEEP with defaultValue "2048"',
+      m_cat is not None and 'defaultValue: "2048"' in m_cat.group(0))
 
 print("PASS: dxmt-dyn-keep" if ok else "FAILED: dxmt-dyn-keep")
 sys.exit(0 if ok else 1)

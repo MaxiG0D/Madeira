@@ -47,7 +47,9 @@ def build_healthy_entries() -> dict[str, bytes]:
     arm64 = 0xAA64
     x86 = 0x14C
     entries: dict[str, bytes] = {
-        "arm64ec-windows/ntdll.dll": make_pe(x64, payload=b"tls-jit-sync", wine_builtin=True),
+        "arm64ec-windows/ntdll.dll": make_pe(
+            x64, payload=b"tls-jit-sync [tid-x64] [qpc-x64] [srw-x64] [crt-x64]", wine_builtin=True
+        ),
         "arm64ec-windows/wineios.drv": make_pe(x64, wine_builtin=False),
         "arm64ec-windows/dcomp.dll": make_pe(x64, wine_builtin=True),
         "arm64ec-windows/vulkan-1.dll": make_pe(x64, wine_builtin=True),
@@ -57,8 +59,12 @@ def build_healthy_entries() -> dict[str, bytes]:
         "arm64ec-windows/wldap32.dll": make_pe(x64, size=65536, wine_builtin=True),
         "arm64ec-windows/x3daudio1_7.dll": make_pe(x64, size=65536, wine_builtin=True),
         "arm64ec-windows/xapofx1_5.dll": make_pe(x64, size=65536, wine_builtin=True),
-        "arm64ec-windows/xtajit64.dll": make_pe(x64, payload=b"IosAliasDirect"),
-        "arm64ec-windows/d3d11.dll": make_pe(x64, payload=b"DXMT_DYN_KEEP [dyn-keep]"),
+        "arm64ec-windows/xtajit64.dll": make_pe(
+            x64, payload=b"IosAliasDirect MADEIRA_FEX_ALIGNED_SKIP MADEIRA_FEX_CB_DIAG"
+        ),
+        "arm64ec-windows/d3d11.dll": make_pe(
+            x64, payload=b"DXMT_DYN_KEEP [dyn-keep] [clear-store] [async-pso] DXMT_EVENT_QUERY_BACKOFF"
+        ),
         "arm64ec-windows/d3d9.dll": make_pe(x64),
         "arm64ec-windows/d3d10core.dll": make_pe(x64),
         "arm64ec-windows/dxgi.dll": make_pe(x64),
@@ -72,7 +78,10 @@ def build_healthy_entries() -> dict[str, bytes]:
         "Madeira": b"macho-main",
         "Madeira.debug.dylib": (
             b"env.MADEIRA_VA_FAST_SCAN\0env.MADEIRA_BUILTIN_VPN\0"
-            b"env.MADEIRA_AUTO_JIT\0Default 1024\0"
+            b"env.MADEIRA_AUTO_JIT\0Default 2048\0env.MADEIRA_QPC_X64\0env.MADEIRA_SRW_X64\0"
+            b"env.MADEIRA_CRT_X64\0env.MADEIRA_FEX_ALIGNED_SKIP\0"
+            b"env.DXMT_ASYNC_PSO\0env.DXMT_EVENT_QUERY_BACKOFF\0"
+            b"env.DXMT_IOS_HDR\0[ios-hdr]\0env.MADEIRA_STACK_TIMER\0"
         ),
         "PlugIns/MadeiraJITHelper.appex/Info.plist": b"<plist/>",
         "PlugIns/MadeiraMemoryHost.appex/Info.plist": b"<plist/>",
@@ -203,7 +212,7 @@ class RuntimeBundleHealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="madeira-health-") as tmp:
             t = Path(tmp)
             entries = build_healthy_entries()
-            entries["Madeira.debug.dylib"] = b"env.MADEIRA_AUTO_JIT\0Default 1024\0"
+            entries["Madeira.debug.dylib"] = b"env.MADEIRA_AUTO_JIT\0Default 2048\0env.MADEIRA_QPC_X64\0env.MADEIRA_SRW_X64\0"
             app = write_app(t, entries)
             errs = verifier.verify_bundle(app)
             self.assertTrue(any("env.MADEIRA_VA_FAST_SCAN" in e for e in errs), errs)

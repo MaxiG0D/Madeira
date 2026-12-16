@@ -1460,16 +1460,40 @@ static void winios_ensure_compositor(void) {
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *note) { winios_layout_compositor(); }];
     }
-    /* Wedged-thread triage: sample every thread's stack every 20s from
-     * an app-side timer — keeps firing even when all wine threads are
-     * stuck (unlike the tree dump, which rides wine's event drain). */
+    /* Wedged-thread triage: sample every thread's stack every 20s only when
+     * frames stop advancing (watchdog) or MADEIRA_STACK_TIMER=1 forces it.
+     * Avoids periodic task-wide thread_suspend stalls during smooth gameplay. */
+    extern uint64_t madeira_frame_count(void);
     static dispatch_source_t stack_timer;
     if (!stack_timer) {
+        const char *st = getenv("MADEIRA_STACK_TIMER");
+        const bool always_dump = (st && st[0] == '1' && !st[1]);
+        static uint64_t s_last_frames = 0;
+        static int s_stall_dumps = 0;
         stack_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                           dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
         dispatch_source_set_timer(stack_timer, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
                                   20 * NSEC_PER_SEC, NSEC_PER_SEC);
-        dispatch_source_set_event_handler(stack_timer, ^{ ios_dump_all_thread_stacks(); });
+        dispatch_source_set_event_handler(stack_timer, ^{
+            if (always_dump) {
+                ios_dump_all_thread_stacks();
+                return;
+            }
+            if (wfz_bg_now) {
+                s_stall_dumps = 0;
+                return;
+            }
+            uint64_t cur = madeira_frame_count();
+            if (cur != s_last_frames) {
+                s_last_frames = cur;
+                s_stall_dumps = 0;
+                return;
+            }
+            if (s_stall_dumps < 4) {
+                s_stall_dumps++;
+                ios_dump_all_thread_stacks();
+            }
+        });
         dispatch_resume(stack_timer);
     }
 }
@@ -1632,7 +1656,6 @@ static unsigned long long winios_hidden_present_interval_ns(void) {
  * MADEIRA_FPS_COUNT_HIDDEN=1 counts them again. The launch checks keep
  * madeira_frame_count (any window's first frame). */
 static _Atomic unsigned long long g_hidden_layer_frames;
-extern uint64_t madeira_frame_count(void);
 uint64_t madeira_shown_frame_count(void) {
     static _Atomic unsigned long long last;   /* never goes back: a hidden drawable is counted before its present */
     const char *e = getenv("MADEIRA_FPS_COUNT_HIDDEN");   /* 1: the FPS readouts count hidden windows' presents too (as before 2026-10-26) */

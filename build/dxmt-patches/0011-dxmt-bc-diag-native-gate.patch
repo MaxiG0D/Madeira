@@ -1,0 +1,107 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 7257ecf..eace9d5 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -37,6 +37,7 @@ since it is for internal use only
+  * UpdateSubresource/copies after creation, and without these counters
+  * "all DEFAULT with initial data" cannot be narrowed to "written only once". */
+ extern "C" void BCCensusRecordOp(unsigned int fmt, int op);
++extern "C" bool DXMTBCDiagEnabled(bool supports_bc);
+ namespace {
+ inline unsigned int BCCensusFormatOf(ID3D11Resource *r) {
+   if (!r) return 0;
+@@ -1242,7 +1243,7 @@ public:
+   void
+   STDMETHODCALLTYPE
+   CopyResource(ID3D11Resource *pDstResource, ID3D11Resource *pSrcResource) override {
+-    BCCensusRecordOp(BCCensusFormatOf(pDstResource), 1);  /* ml653 */
++    if (bc_diag_active_) BCCensusRecordOp(BCCensusFormatOf(pDstResource), 1);  /* ml653 */
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     BlitObject Dst(device, pDstResource);
+@@ -1299,7 +1300,7 @@ public:
+       ID3D11Resource *pDstResource, UINT DstSubresource, UINT DstX, UINT DstY, UINT DstZ, ID3D11Resource *pSrcResource,
+       UINT SrcSubresource, const D3D11_BOX *pSrcBox, UINT CopyFlags
+   ) override {
+-    BCCensusRecordOp(BCCensusFormatOf(pDstResource), 2);  /* ml653 */
++    if (bc_diag_active_) BCCensusRecordOp(BCCensusFormatOf(pDstResource), 2);  /* ml653 */
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     if (!pDstResource)
+@@ -1367,8 +1368,10 @@ public:
+       ID3D11Resource *pDstResource, UINT DstSubresource, const D3D11_BOX *pDstBox, const void *pSrcData,
+       UINT SrcRowPitch, UINT SrcDepthPitch, UINT CopyFlags
+   ) override {
+-    BCCensusRecordOp(BCCensusFormatOf(pDstResource), 0);  /* ml653 */
+-    BCStreamReport();  /* ml744 */
++    if (bc_diag_active_) {
++      BCCensusRecordOp(BCCensusFormatOf(pDstResource), 0);  /* ml653 */
++      BCStreamReport();  /* ml744 */
++    }
+     std::lock_guard<mutex_t> lock(mutex);
+ 
+     if (!pDstResource)
+@@ -5592,6 +5595,7 @@ protected:
+   D3D11UserDefinedAnnotation annotation_;
+   MTLD3D11ContextExt<ContextInternalState> ext_;
+   uint64_t max_object_threadgroups_;
++  bool bc_diag_active_;
+ 
+ public:
+   MTLD3D11DeviceContextImplBase(MTLD3D11Device *pDevice, ContextInternalState &ctx_state, ContextInternalState::device_mutex_t &mutex) :
+@@ -5613,6 +5617,7 @@ public:
+     default_depth_stencil_state->Release();
+ 
+     max_object_threadgroups_ = m_parent->GetDXMTDevice().maxObjectThreadgroups();
++    bc_diag_active_ = DXMTBCDiagEnabled(pDevice->GetMTLDevice().supportsBCTextureCompression());
+   }
+ };
+ 
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 3cb10ab..aa3a93b 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -30,6 +30,7 @@
+ #include "config/config.hpp"   /* ml670: d3d11.mipClampBC */
+ #include "d3d11_4.h"
+ #include "util_win32_compat.h"
++#include "util_env.hpp"
+ 
+ namespace dxmt {
+ 
+@@ -198,6 +199,15 @@ extern "C" void BCCensusRecordOp(unsigned int fmt, int op) {
+   case 3: g_bc_op_map++; break;
+   }
+ }
++
++extern "C" bool DXMTBCDiagEnabled(bool supports_bc) {
++  if (!supports_bc) return true;
++  static const bool forced = [] {
++    const std::string v = env::getEnvVar("DXMT_BC_DIAG");
++    return !v.empty() && v != "0";
++  }();
++  return forced;
++}
+ /* ========================== end ml652 BC FORMAT CENSUS ========================= */
+ 
+ 
+@@ -1035,7 +1045,8 @@ public:
+     if ((pDesc->MiscFlags & D3D11_RESOURCE_MISC_TILED))
+       return E_INVALIDARG; // not supported yet
+ 
+-    BCCensusRecord(pDesc, pInitialData);   /* ml652: read-only, no behaviour change */
++    if (DXMTBCDiagEnabled(GetMTLDevice().supportsBCTextureCompression()))
++      BCCensusRecord(pDesc, pInitialData);   /* ml652: read-only, no behaviour change */
+ 
+     try {
+       switch (pDesc->Usage) {
+@@ -1105,7 +1116,8 @@ public:
+       ID3D11ShaderResourceView1 **ppSRView) override {
+     /* ml653: ml652 declared g_bc_srv_formats but NEVER incremented it, so the
+      * typeless-resource vs view-format question went unanswered. */
+-    if (pDesc) BCCensusRecordSRV((unsigned int)pDesc->Format);
++    if (pDesc && DXMTBCDiagEnabled(GetMTLDevice().supportsBCTextureCompression()))
++      BCCensusRecordSRV((unsigned int)pDesc->Format);
+ 
+     InitReturnPtr(ppSRView);
+ 

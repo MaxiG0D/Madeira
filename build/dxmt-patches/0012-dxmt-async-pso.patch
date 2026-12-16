@@ -1,0 +1,468 @@
+diff --git a/src/d3d11/d3d11_pipeline.hpp b/src/d3d11/d3d11_pipeline.hpp
+index 2ef3845..30289c6 100644
+--- a/src/d3d11/d3d11_pipeline.hpp
++++ b/src/d3d11/d3d11_pipeline.hpp
+@@ -146,6 +146,7 @@ public:
+   NOTE: the current thread is blocked if it's not ready
+    */
+   virtual void GetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pGraphicsPipeline) = 0;
++  virtual bool TryGetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pGraphicsPipeline) = 0;
+ };
+ 
+ class MTLCompiledComputePipeline : public ThreadpoolWork {
+@@ -156,13 +157,19 @@ public:
+ class MTLCompiledGeometryPipeline : public ThreadpoolWork {
+ public:
+   virtual void GetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pGeometryPipeline) = 0;
++  virtual bool TryGetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pGeometryPipeline) = 0;
+ };
+ 
+ class MTLCompiledTessellationMeshPipeline : public ThreadpoolWork {
+ public:
+   virtual void GetPipeline(MTL_COMPILED_TESSELLATION_MESH_PIPELINE *pTessellationPipeline) = 0;
++  virtual bool TryGetPipeline(MTL_COMPILED_TESSELLATION_MESH_PIPELINE *pTessellationPipeline) = 0;
+ };
+ 
++bool IsAsyncPsoEnabled();
++void NoteAsyncPsoNotReady();
++void NoteAsyncPsoDrawSkipped();
++
+ std::unique_ptr<MTLCompiledGraphicsPipeline>
+ CreateGraphicsPipeline(MTLD3D11Device *pDevice, MTL_GRAPHICS_PIPELINE_DESC *pDesc);
+ 
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 0341e51..bc5e4b7 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -4,11 +4,40 @@
+ #include "d3d11_device.hpp"
+ #include "d3d11_shader.hpp"
+ #include "log/log.hpp"
++#include "util_env.hpp"
+ #include "util_futex.hpp"
+ #include <atomic>
+ 
+ namespace dxmt {
+ 
++static std::atomic<uint64_t> g_async_pso_not_ready{0};
++static std::atomic<uint64_t> g_async_pso_draws_skipped{0};
++
++bool IsAsyncPsoEnabled() {
++  static const bool enabled = [] {
++    const std::string v = env::getEnvVar("DXMT_ASYNC_PSO");
++    const bool on = v != "0";
++    if (on)
++      Logger::info("[async-pso] enabled (DXMT_ASYNC_PSO=0 disables)");
++    else
++      Logger::info("[async-pso] disabled (DXMT_ASYNC_PSO=0)");
++    return on;
++  }();
++  return enabled;
++}
++
++void NoteAsyncPsoNotReady() {
++  g_async_pso_not_ready.fetch_add(1, std::memory_order_relaxed);
++}
++
++void NoteAsyncPsoDrawSkipped() {
++  const uint64_t total = g_async_pso_draws_skipped.fetch_add(1, std::memory_order_relaxed) + 1;
++  if (total == 1 || total == 16 || total == 64 || (total % 256) == 0) {
++    const uint64_t pending = g_async_pso_not_ready.load(std::memory_order_relaxed);
++    WARN("[async-pso] skipped draws=", total, " (pending PSOs=", pending, ")");
++  }
++}
++
+ class MTLCompiledGraphicsPipelineImpl
+     : public MTLCompiledGraphicsPipeline {
+ public:
+@@ -52,6 +81,13 @@ public:
+     *pPipeline = {state_};
+   }
+ 
++  bool TryGetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pPipeline) final {
++    if (!ready_.load(std::memory_order_acquire))
++      return false;
++    *pPipeline = {state_};
++    return true;
++  }
++
+   ThreadpoolWork *RunThreadpoolWork() {
+ 
+     TRACE("Start compiling 1 PSO");
+@@ -112,7 +148,7 @@ public:
+   bool GetIsDone() { return ready_; }
+ 
+   void SetIsDone(bool state) {
+-    ready_.store(state);
++    ready_.store(state, std::memory_order_release);
+     dxmt::atomic_notify_all(ready_);
+   }
+ 
+@@ -123,7 +159,7 @@ private:
+   WMTPixelFormat depth_stencil_format;
+   WMTPrimitiveTopologyClass topology_class;
+   MTLD3D11Device *device_;
+-  std::atomic_bool ready_;
++  std::atomic_bool ready_{false};
+   CompiledShader *VertexShader;
+   CompiledShader *PixelShader;
+   IMTLD3D11BlendState *pBlendState;
+@@ -188,13 +224,13 @@ public:
+   bool GetIsDone() { return ready_; }
+ 
+   void SetIsDone(bool state) {
+-    ready_.store(state);
++    ready_.store(state, std::memory_order_release);
+     dxmt::atomic_notify_all(ready_);
+   }
+ 
+ private:
+   MTLD3D11Device *device_;
+-  std::atomic_bool ready_;
++  std::atomic_bool ready_{false};
+   CompiledShader *ComputeShader;
+   WMT::Reference<WMT::ComputePipelineState> state_;
+   bool tgsize_is_multiple_of_sgwidth;
+diff --git a/src/d3d11/d3d11_pipeline_gs.cpp b/src/d3d11/d3d11_pipeline_gs.cpp
+index d121e74..846c05b 100644
+--- a/src/d3d11/d3d11_pipeline_gs.cpp
++++ b/src/d3d11/d3d11_pipeline_gs.cpp
+@@ -50,6 +50,13 @@ public:
+     *pPipeline = {state_mesh_};
+   }
+ 
++  bool TryGetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pPipeline) final {
++    if (!ready_.load(std::memory_order_acquire))
++      return false;
++    *pPipeline = {state_mesh_};
++    return true;
++  }
++
+   ThreadpoolWork *RunThreadpoolWork() {
+ 
+     WMT::Reference<WMT::Error> err;
+@@ -159,7 +166,7 @@ public:
+   bool GetIsDone() { return ready_; }
+ 
+   void SetIsDone(bool state) {
+-    ready_.store(state);
++    ready_.store(state, std::memory_order_release);
+     dxmt::atomic_notify_all(ready_);
+   }
+ 
+@@ -169,7 +176,7 @@ private:
+   WMTPixelFormat rtv_formats[8];
+   WMTPixelFormat depth_stencil_format;
+   MTLD3D11Device *device_;
+-  std::atomic_bool ready_;
++  std::atomic_bool ready_{false};
+   IMTLD3D11BlendState *pBlendState;
+   WMT::Reference<WMT::RenderPipelineState> state_mesh_;
+   bool RasterizationEnabled;
+diff --git a/src/d3d11/d3d11_pipeline_ts.cpp b/src/d3d11/d3d11_pipeline_ts.cpp
+index d8c129e..6f83142 100644
+--- a/src/d3d11/d3d11_pipeline_ts.cpp
++++ b/src/d3d11/d3d11_pipeline_ts.cpp
+@@ -71,6 +71,14 @@ public:
+                   hull_reflection.ThreadsPerPatch};
+   }
+ 
++  bool TryGetPipeline(MTL_COMPILED_TESSELLATION_MESH_PIPELINE *pPipeline) final {
++    if (!ready_.load(std::memory_order_acquire))
++      return false;
++    *pPipeline = {state_rasterization_, hull_reflection.NumOutputElement,
++                  hull_reflection.ThreadsPerPatch};
++    return true;
++  }
++
+   ThreadpoolWork *RunThreadpoolWork() {
+ 
+     WMT::Reference<WMT::Error> err;
+@@ -184,7 +192,7 @@ public:
+   bool GetIsDone() { return ready_; }
+ 
+   void SetIsDone(bool state) {
+-    ready_.store(state);
++    ready_.store(state, std::memory_order_release);
+     dxmt::atomic_notify_all(ready_);
+   }
+ 
+@@ -194,7 +202,7 @@ private:
+   WMTPixelFormat rtv_formats[8];
+   WMTPixelFormat depth_stencil_format;
+   MTLD3D11Device *device_;
+-  std::atomic_bool ready_;
++  std::atomic_bool ready_{false};
+   IMTLD3D11BlendState *pBlendState;
+   WMT::Reference<WMT::RenderPipelineState> state_rasterization_;
+   bool RasterizationEnabled;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index dae3218..697514b 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -187,6 +187,7 @@ struct RenderEncoderData : EncoderData {
+   bool use_visibility_result = 0;
+   bool use_tessellation = 0;
+   bool use_geometry = 0;
++  bool pso_valid = true;
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 3c3d8a0..b6272cc 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -783,6 +783,7 @@ ArgumentEncodingContext::startRenderPass(
+   encoder_info->dsv_planar_flags = dsv_planar_flags;
+   encoder_info->dsv_readonly_flags = dsv_readonly_flags;
+   encoder_info->render_target_count = render_target_count;
++  encoder_info->pso_valid = true;
+ #if defined(__i386__)  /* madeira-bcd: 32-bit (i386) builds only, as the fork shipped it */
+   auto [gpu_buffer_contents, gpu_buffer_, offset, gpu_address_] = queue_.AllocateArgumentBufferGpu(seq_id_, encoder_argbuf_size);
+   encoder_info->allocated_argbuf_gpu_address = gpu_address_;
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index eace9d5..7dc57d2 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1485,6 +1485,10 @@ public:
+       return TessellationDraw(ControlPointCount, VertexCount, 1, StartVertexLocation, 0);
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCount](ArgumentEncodingContext& enc) {
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       enc.bumpVisibilityResultOffset();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+       cmd.type = WMTRenderCommandDraw;
+@@ -1558,6 +1562,10 @@ public:
+ #else
+     EmitOP([IndexType, IndexBufferOffset, Primitive, IndexCount, BaseVertexLocation](ArgumentEncodingContext &enc) {
+ #endif
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indexed>();
+@@ -1606,6 +1614,10 @@ public:
+     }
+     EmitOP([Primitive, StartVertexLocation, VertexCountPerInstance, InstanceCount,
+           StartInstanceLocation](ArgumentEncodingContext &enc) {
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       enc.bumpVisibilityResultOffset();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw>();
+       cmd.type = WMTRenderCommandDraw;
+@@ -1659,6 +1671,10 @@ public:
+     EmitOP([IndexType, IndexBufferOffset, Primitive, InstanceCount, BaseVertexLocation, StartInstanceLocation,
+           IndexCountPerInstance](ArgumentEncodingContext &enc) {
+ #endif
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       enc.bumpVisibilityResultOffset();
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indexed>();
+@@ -1692,6 +1708,10 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       DXMT_DRAW_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
+       draw_arugment->StartVertex = StartVertexLocation;
+       draw_arugment->VertexCount = VertexCountPerInstance;
+@@ -1731,6 +1751,10 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_arugment->BaseVertex = BaseVertexLocation;
+       draw_arugment->IndexCount = IndexCountPerInstance;
+@@ -1773,6 +1797,10 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=, topo = state_.InputAssembler.Topology](ArgumentEncodingContext &enc) {
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       DXMT_DRAW_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
+       draw_arugment->StartVertex = StartVertexLocation;
+       draw_arugment->VertexCount = VertexCountPerInstance;
+@@ -1806,6 +1834,10 @@ public:
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=, topo = state_.InputAssembler.Topology](ArgumentEncodingContext &enc) {
++      if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++        NoteAsyncPsoDrawSkipped();
++        return;
++      }
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_arugment = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_arugment->BaseVertex = BaseVertexLocation;
+       draw_arugment->IndexCount = IndexCountPerInstance;
+@@ -1858,6 +1890,10 @@ public:
+     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
+       EmitOP([IndexType, IndexBufferOffset, Primitive, ArgBuffer = bindable->buffer(),
+             AlignedByteOffsetForArgs](ArgumentEncodingContext &enc) {
++        if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++          NoteAsyncPsoDrawSkipped();
++          return;
++        }
+         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
+         enc.bumpVisibilityResultOffset();
+         auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
+@@ -1893,6 +1929,10 @@ public:
+     }
+     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
+       EmitOP([Primitive, ArgBuffer = bindable->buffer(), AlignedByteOffsetForArgs](ArgumentEncodingContext &enc) {
++        if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++          NoteAsyncPsoDrawSkipped();
++          return;
++        }
+         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
+         enc.bumpVisibilityResultOffset();
+         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_draw_indirect>();
+@@ -1911,6 +1951,10 @@ public:
+     auto max_object_threadgroups = max_object_threadgroups_;
+     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
+       EmitOP([=, topo = state_.InputAssembler.Topology, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++          NoteAsyncPsoDrawSkipped();
++          return;
++        }
+         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
+         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
+   
+@@ -1942,6 +1986,10 @@ public:
+ 
+     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
+       EmitOP([=, topo = state_.InputAssembler.Topology, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++          NoteAsyncPsoDrawSkipped();
++          return;
++        }
+         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
+         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
+   
+@@ -1974,6 +2022,10 @@ public:
+     auto max_object_threadgroups = max_object_threadgroups_;
+     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
+       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++          NoteAsyncPsoDrawSkipped();
++          return;
++        }
+         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
+         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
+   
+@@ -2008,6 +2060,10 @@ public:
+ 
+     if (auto bindable = reinterpret_cast<D3D11ResourceCommon *>(pBufferForArgs)) {
+       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
++        if (unlikely(!enc.currentRenderEncoder()->pso_valid)) {
++          NoteAsyncPsoDrawSkipped();
++          return;
++        }
+         auto [buffer, buffer_offset] = enc.access<true>(ArgBuffer, AlignedByteOffsetForArgs, 20, DXMT_ENCODER_RESOURCE_ACESS_READ);
+         auto dispatch_arg = enc.allocateTempBuffer1(sizeof(DXMT_DISPATCH_ARGUMENTS), 4);
+   
+@@ -5127,15 +5183,27 @@ public:
+       return DrawCallStatus::Invalid;
+     }
+ 
+-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext &enc) {
++    const bool allow_async = IsAsyncPsoEnabled() && pipelineDesc.RasterizationEnabled && !pipelineDesc.SOLayout;
++    EmitST([pso = std::move(pipeline), allow_async](ArgumentEncodingContext &enc) {
+       auto render_encoder = enc.currentRenderEncoder();
+       render_encoder->use_tessellation = 1;
+       MTL_COMPILED_TESSELLATION_MESH_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
++      if (allow_async) {
++        if (!pso->TryGetPipeline(&GraphicsPipeline)) {
++          render_encoder->pso_valid = false;
++          NoteAsyncPsoNotReady();
++          return;
++        }
++      } else {
++        pso->GetPipeline(&GraphicsPipeline); // may block
++      }
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
+-      if (!GraphicsPipeline.PipelineState)
++      if (!GraphicsPipeline.PipelineState) {
++        render_encoder->pso_valid = false;
+         return;
++      }
++      render_encoder->pso_valid = true;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+@@ -5175,13 +5243,25 @@ public:
+     MTL_GRAPHICS_PIPELINE_DESC pipelineDesc;
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+     device->CreateGeometryPipeline(&pipelineDesc, &pipeline);
+-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
++    const bool allow_async = IsAsyncPsoEnabled() && pipelineDesc.RasterizationEnabled && !pipelineDesc.SOLayout;
++    EmitST([pso = std::move(pipeline), allow_async](ArgumentEncodingContext& enc) {
+       auto render_encoder = enc.currentRenderEncoder();
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (allow_async) {
++        if (!pso->TryGetPipeline(&GraphicsPipeline)) {
++          render_encoder->pso_valid = false;
++          NoteAsyncPsoNotReady();
++          return;
++        }
++      } else {
++        pso->GetPipeline(&GraphicsPipeline); // may block
++      }
++      if (!GraphicsPipeline.PipelineState) {
++        render_encoder->pso_valid = false;
+         return;
++      }
++      render_encoder->pso_valid = true;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;
+@@ -5232,11 +5312,24 @@ public:
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+ 
+     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
+-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
++    const bool allow_async = IsAsyncPsoEnabled() && pipelineDesc.RasterizationEnabled && !pipelineDesc.SOLayout;
++    EmitST([pso = std::move(pipeline), allow_async](ArgumentEncodingContext& enc) {
++      auto render_encoder = enc.currentRenderEncoder();
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+-      pso->GetPipeline(&GraphicsPipeline); // may block
+-      if (!GraphicsPipeline.PipelineState)
++      if (allow_async) {
++        if (!pso->TryGetPipeline(&GraphicsPipeline)) {
++          render_encoder->pso_valid = false;
++          NoteAsyncPsoNotReady();
++          return;
++        }
++      } else {
++        pso->GetPipeline(&GraphicsPipeline); // may block
++      }
++      if (!GraphicsPipeline.PipelineState) {
++        render_encoder->pso_valid = false;
+         return;
++      }
++      render_encoder->pso_valid = true;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+       cmd.type = WMTRenderCommandSetPSO;
+       cmd.pso = GraphicsPipeline.PipelineState;

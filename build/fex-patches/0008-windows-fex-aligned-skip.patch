@@ -1,0 +1,73 @@
+Windows/Common: skip code invalidation for non-executable freed/decommitted ranges (default on; MADEIRA_FEX_ALIGNED_SKIP=0 disables)
+
+Default on (opt-out via MADEIRA_FEX_ALIGNED_SKIP=0). Mirrors
+0004-windows-fex-section-skip for VirtualFree / MEM_DECOMMIT paths
+(InvalidateAlignedInterval), taking only a shared IntervalsLock read to verify
+no intersection with XIntervals, RWXIntervals, or iOS sub-floor windows and
+skipping global CodeInvalidationMutex + LookupCache invalidation for ordinary
+data/heap frees.
+
+diff --git a/Source/Windows/Common/InvalidationTracker.cpp b/Source/Windows/Common/InvalidationTracker.cpp
+--- a/Source/Windows/Common/InvalidationTracker.cpp
++++ b/Source/Windows/Common/InvalidationTracker.cpp
+@@ -74,6 +74,21 @@
+   return Enabled;
+ }
+ 
++// aligned-skip-v1: default on; MADEIRA_FEX_ALIGNED_SKIP=0 disables skipping code invalidation
++// for non-executable VirtualFree / MEM_DECOMMIT ranges (InvalidateAlignedInterval). Read once.
++static bool AlignedSkipEnabled() {
++  static const bool Enabled = [] {
++    const char* Env = getenv("MADEIRA_FEX_ALIGNED_SKIP");
++    const bool On = !(Env && Env[0] == '0' && !Env[1]);
++    if (On) {
++      LogMan::Msg::EFmt("[iOS-xrem] madeira-bcd aligned-skip=1 (default; MADEIRA_FEX_ALIGNED_SKIP=0 disables): a freed/decommitted range that "
++                        "was never executable takes no invalidation");
++    }
++    return On;
++  }();
++  return Enabled;
++}
++
+ #if !defined(ARCHITECTURE_arm64ec)
+ InvalidationTracker::InvalidationTracker(FEXCore::Context::Context& CTX,
+                                          const std::unordered_map<DWORD, FEXCore::Core::InternalThreadState*>& Threads, uint64_t GuestBase)
+@@ -552,6 +567,38 @@
+   const auto AlignedBase = Address & FEXCore::Utils::FEX_PAGE_MASK;
+   const auto AlignedSize = std::max(Size, (Address - AlignedBase + Size + FEXCore::Utils::FEX_PAGE_SIZE - 1) & FEXCore::Utils::FEX_PAGE_MASK);
+ 
++  if (Address && AlignedSize && AlignedSkipEnabled()) {
++    const uint64_t End = AlignedSize > std::numeric_limits<uint64_t>::max() - AlignedBase
++                             ? std::numeric_limits<uint64_t>::max()
++                             : AlignedBase + AlignedSize;
++    bool Executable;
++    {
++      std::shared_lock Lock(IntervalsLock);
++      Executable = XIntervals.Intersect({AlignedBase, End}) || RWXIntervals.Intersect({AlignedBase, End});
++    }
++#if defined(FEX_IOS_HOST) && defined(ARCHITECTURE_arm64ec)
++    {
++      uint64_t Low, Real, WinSize;
++      for (int i = 0; !Executable && IosSubfloorEnum(i, &Low, &Real, &WinSize); i++) {
++        if (WinSize && ((AlignedBase < Low + WinSize && End > Low) || (Real && AlignedBase < Real + WinSize && End > Real))) {
++          Executable = true;
++        }
++      }
++    }
++#endif
++    if (!Executable) {
++      if (Free) {
++        static std::atomic<uint32_t> DataAlignedFrees;
++        const auto N = DataAlignedFrees.fetch_add(1, std::memory_order_relaxed) + 1;
++        if (N <= 8 || !(N & 4095)) {
++          LogMan::Msg::EFmt("[iOS-xrem] via=aligned-data #{} tracker={} {:#x}-{:#x}: never executable, no invalidation",
++                            N, static_cast<void*>(this), AlignedBase, End);
++        }
++      }
++      return;
++    }
++  }
++
+   InvalidateIntervalInternal(AlignedBase, AlignedSize);
+ 
+   if (Free) {

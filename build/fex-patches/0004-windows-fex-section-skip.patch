@@ -1,4 +1,4 @@
-Windows/Common: skip code invalidation for non-executable unmapped sections (MADEIRA_FEX_SECTION_SKIP=1)
+Windows/Common: skip code invalidation for non-executable unmapped sections (default on; MADEIRA_FEX_SECTION_SKIP=0 to disable)
 
 # SPDX-License-Identifier: GPL-3.0-only
 # Portions copyright 2026 Dragooon: code taken from https://github.com/willfaust/FEX
@@ -6,7 +6,7 @@ Windows/Common: skip code invalidation for non-executable unmapped sections (MAD
 # the Madeira Converter Exception.
 # Adapted from thebcd69/bcd-games tools/patch-fex-ios-section-skip.py (Copyright 2026 thebcd69).
 
-Opt-in via MADEIRA_FEX_SECTION_SKIP=1 (off by default). Avoids taking
+Default on (opt-out via MADEIRA_FEX_SECTION_SKIP=0). Avoids taking
 CodeInvalidationMutex and walking every thread's lookup cache when unmapping
 data-only file sections that never intersected XIntervals and do not touch
 sub-floor windows.
@@ -19,14 +19,14 @@ index 073d558..a234dfc 100644
  static std::atomic<uint64_t> NestedNotificationSkips {0};
  static std::atomic<uint64_t> NestedNotificationSkipsReported {0};
  
-+// section-skip-v1 madeira-bcd (tools/patch-fex-ios-section-skip.py): MADEIRA_FEX_SECTION_SKIP=1 turns on the skip for unmapped sections that
-+// were never executable (InvalidateContainingSection). Exactly "1"; off otherwise. Read once.
++// section-skip-v1 madeira-bcd (tools/patch-fex-ios-section-skip.py): default on; MADEIRA_FEX_SECTION_SKIP=0 turns off the skip
++// for unmapped sections that were never executable (InvalidateContainingSection). Read once.
 +static bool SectionSkipEnabled() {
 +  static const bool Enabled = [] {
 +    const char* Env = getenv("MADEIRA_FEX_SECTION_SKIP");
-+    const bool On = Env && Env[0] == '1' && !Env[1];
++    const bool On = !(Env && Env[0] == '0' && !Env[1]);
 +    if (On) {
-+      LogMan::Msg::EFmt("[iOS-xrem] madeira-bcd section-skip=1 (MADEIRA_FEX_SECTION_SKIP=1): an unmapped section that was never "
++      LogMan::Msg::EFmt("[iOS-xrem] madeira-bcd section-skip=1 (default; MADEIRA_FEX_SECTION_SKIP=0 disables): an unmapped section that was never "
 +                        "executable takes no invalidation");
 +    }
 +    return On;
