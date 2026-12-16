@@ -308,6 +308,10 @@ if (DXMT_ROOT / "src/winemetal/unix/winemetal_unix.c").is_file():
             and "linear_edr_output = is_hdr;" in presenter
             and "1.0f / ref_nits" in presenter,
         )
+        check(
+            "_MetalLayer_setProps keeps the caller's pixel format (madeira-d3d12 presents with a blit copy)",
+            "layer.pixelFormat = to_metal_pixel_format(props->pixel_format);" in unix_c,
+        )
         for needle in (
             "DXMT_IOS_HDR",
             "[ios-hdr]",

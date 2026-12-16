@@ -8,7 +8,11 @@ map WMTColorSpaceHDR_PQ to kCGColorSpaceExtendedLinearITUR_2020 on iOS so 100 ni
 white without BT.2408 203-nit dimming, decode PQ -> linear nits and apply a smooth
 75%..100% currentEDRHeadroom highlight shoulder in fs_present_quad (function constant
 0x106), promote 10-bit packed layer formats (RGB10A2Unorm/BGR10A2Unorm) to
-RGBA16Float for iOS CAMetalLayer compatibility, and keep DXMT_IOS_HDR=0 as SDR stub.
+RGBA16Float in DXMT's own presenter (it draws a quad, so any layer format works),
+and keep DXMT_IOS_HDR=0 as SDR stub. The promotion must stay out of winemetal's
+_MetalLayer_setProps: madeira-d3d12 shares it and presents with a blit copy, which
+needs the layer in the swapchain's own format (a 4-byte to 8-byte copy is a pink
+screen in every D3D12 game with an R10G10B10A2 swapchain).
 
 diff --git a/src/dxmt/dxmt_command.metal b/src/dxmt/dxmt_command.metal
 --- a/src/dxmt/dxmt_command.metal
@@ -215,22 +219,7 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
  #include <dlfcn.h>
  #include <TargetConditionals.h>
  #if TARGET_OS_IOS
-@@ -6554,7 +6556,13 @@
-     layer.displaySyncEnabled = props->display_sync_enabled;
- #endif
-     layer.drawableSize = madeira_pfx_layer_size(layer, props->drawable_width, props->drawable_height);   /* madeira-bcd: present-fx: the enlarged size where it upscales; else the size given, as before */
--    layer.pixelFormat = to_metal_pixel_format(props->pixel_format);
-+    enum WMTPixelFormat layer_fmt = props->pixel_format;
-+#if TARGET_OS_IOS
-+    if (layer_fmt == WMTPixelFormatRGB10A2Unorm ||
-+        layer_fmt == WMTPixelFormatBGR10A2Unorm)
-+      layer_fmt = WMTPixelFormatRGBA16Float;
-+#endif
-+    layer.pixelFormat = to_metal_pixel_format(layer_fmt);
-   });
-   return STATUS_SUCCESS;
- }
-@@ -7569,8 +7577,182 @@
+@@ -7569,8 +7571,182 @@
    }
    params->ret_read = read;
    return STATUS_SUCCESS;
@@ -413,7 +402,7 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
  CFStringRef
  GetColorSpaceName(enum WMTColorSpace colorspace) {
    switch (colorspace) {
-@@ -7582,7 +7764,14 @@
+@@ -7582,7 +7758,14 @@
    case WMTColorSpaceBT2020:
      return kCGColorSpaceITUR_2020_sRGBGamma;
    case WMTColorSpaceHDR_PQ:
@@ -428,7 +417,7 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
    default:
      return nil;
    }
-@@ -7617,7 +7806,20 @@
+@@ -7617,7 +7800,20 @@
      return STATUS_SUCCESS;
    execute_on_main(^{
      layer.colorspace = ref;
@@ -449,7 +438,7 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
      CGColorSpaceRelease(ref);
    });
    params->ret = true;
-@@ -7724,9 +7926,42 @@
+@@ -7724,9 +7920,42 @@
    struct WMTDisplayDescription *desc_out = params->arg.ptr;
  #if TARGET_OS_IOS
    (void)params;
@@ -495,7 +484,7 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
  #else
    CGDirectDisplayID display_id = params->handle;
    ColorSyncProfileRef profile = ColorSyncProfileCreateWithDisplayID(display_id);
-@@ -7764,7 +7999,19 @@
+@@ -7764,7 +7993,19 @@
    value->maximum_edr_color_component_value = 1.0;
    value->maximum_potential_edr_color_component_value = 1.0;
  
@@ -516,7 +505,7 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
    if (![layer.delegate isKindOfClass:NSView.class])
      return STATUS_SUCCESS;
  
-@@ -7883,7 +8130,23 @@
+@@ -7883,7 +8124,23 @@
  
    params->version = 0;
  #if TARGET_OS_IOS

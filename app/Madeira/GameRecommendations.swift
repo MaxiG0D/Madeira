@@ -1494,6 +1494,8 @@ extension GameRecommendations {
                    programs: ["sekiro.exe"], steamPrograms: [], list: sekiroShadowsDieTwice),
         SteamTitle(appIDs: [413150], folders: ["stardew valley"],
                    programs: ["stardew valley.exe"], steamPrograms: [], list: stardewValley),
+        SteamTitle(appIDs: [4344930], folders: ["pizzapocalypse 2 demo"],
+                   programs: ["pizzapocalypsesoh-win64-shipping.exe"], steamPrograms: ["pizzapocalypsesoh.exe"], list: pizzapocalypseDemo),
         SteamTitle(appIDs: [2400160], folders: ["glyphica"],
                    programs: ["neosphere.exe"], steamPrograms: [], list: glyphicaTypingSurvival),
         SteamTitle(appIDs: [3483510], folders: ["the adventures of elliot the millennium tales"],
@@ -2380,6 +2382,20 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// Pizzapocalypse: A Slice of Hope Demo (Steam App ID 4344930, Unreal Engine 5). On an iPad (2026-12-16) its pool came
+    /// out at 592 MB and filled while the game loaded (the exe alone is 160 MB): mmdevapi.dll then failed to load with
+    /// c0000017 and the main thread crashed. pool-split takes the free run above the main thread's stack, and the pure-x64
+    /// images run in place instead of from a pool copy.
+    static let pizzapocalypseDemo = GameRecommendation(
+        id: "pizzapocalypse-demo", title: "Pizzapocalypse: A Slice of Hope Demo", version: 1,
+        config: """
+        # Madeira's recommended settings for Pizzapocalypse: A Slice of Hope Demo.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        pool-split = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_EC_HOOK_TRACE = 0
         """)
 
     /// Glyphica: Typing Survival (Steam App ID 2400160). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD
