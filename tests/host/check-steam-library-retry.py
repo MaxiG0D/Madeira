@@ -21,7 +21,7 @@ def block(text, header):
     return text[start:end]
 
 
-method = block(source, '    func refreshAfterForeground()')
+method = block(source, '    func refreshAfterForeground(')
 assert 'steam.reconcileSession(); steam.refreshAfterForeground()' in games
 refresh = block(source, '    func refreshLibrary(interactive:')
 assert refresh.index('guard Self.enabled') < refresh.index('lastLibraryRefreshAttempt = Date()') < refresh.index('refreshing = true')
@@ -73,6 +73,14 @@ swift = '''import Foundation
         library.refreshAfterForeground()
         await settle()
         precondition(library.attempts == 4, "stale cache refreshes")
+        library.lastLibraryRefreshAttempt = nil
+        library.libraryUpdated = Date().addingTimeInterval(-120)
+        library.refreshAfterForeground()
+        await settle()
+        precondition(library.attempts == 4, "a list read two minutes ago is kept on return to the app")
+        library.refreshAfterForeground(olderThan: 60)
+        await settle()
+        precondition(library.attempts == 5, "a launch reads it again")
         for gate in 0..<4 {
             let blocked = Library()
             if gate == 0 { Library.enabled = false }

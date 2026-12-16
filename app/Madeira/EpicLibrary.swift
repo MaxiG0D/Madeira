@@ -144,7 +144,8 @@ struct EpicInstalledGame: Codable, Sendable {
             accountName = account?.name
             if let account { loadCache(account: account.id) }
             EpicLog.event("[epic-library] start signed-in=\(signedIn ? 1 : 0) cached=\(owned.count) installed=\(installed.count)")
-            if signedIn, Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
+            // Read the account again every app run; a game claimed elsewhere shows after a restart.
+            if signedIn, Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 60 {
                 await refreshLibrary(interactive: false)
             }
             if signedIn { EpicCloud.shared.startupCheck() }

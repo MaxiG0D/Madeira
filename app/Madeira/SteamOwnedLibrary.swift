@@ -372,7 +372,8 @@ final class SteamOwnedLibrary: ObservableObject {
     // MARK: Lifecycle
 
     /// Called when the library shows the Steam section. Reads the cached list
-    /// and refreshes it when it is older than six hours; once per app run.
+    /// and reads it from Steam again, so a game claimed elsewhere shows after a
+    /// restart; once per app run. The minute only spares quick restarts.
     func start() {
         guard Self.enabled, !started else { return }
         started = true
@@ -387,8 +388,8 @@ final class SteamOwnedLibrary: ObservableObject {
     }
 
     private func refreshIfStale() {
-        if Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
-            refreshAfterForeground()
+        if Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 60 {
+            refreshAfterForeground(olderThan: 60)
         } else {
             Task { await refreshPlaytime() }   // playtime changes more often than the library
         }
@@ -397,10 +398,10 @@ final class SteamOwnedLibrary: ObservableObject {
     /// An offline first load stays eligible when the app returns to the foreground.
     /// Reserve the attempt before scheduling it, so repeated activation callbacks
     /// cannot queue more requests while the first task is waiting to run.
-    func refreshAfterForeground() {
+    func refreshAfterForeground(olderThan age: TimeInterval = 300) {
         guard Self.enabled, signedIn, !refreshing, !inSession else { return }
         let now = Date()
-        guard now.timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600,
+        guard now.timeIntervalSince(libraryUpdated ?? .distantPast) > age,
               now.timeIntervalSince(lastLibraryRefreshAttempt ?? .distantPast) >= 60 else { return }
         lastLibraryRefreshAttempt = now
         Task { await refreshLibrary(interactive: false) }
