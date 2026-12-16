@@ -2,7 +2,7 @@
 // Madeira Converter Exception: see LICENSE-EXCEPTION.md
 //
 // Library: every game, installed or not, as covers. The filters above narrow it by
-// store; Y sorts by last played or by name; X searches. In the grid the pad moves by
+// store; Y sorts by last played or by name; X searches; View reads the stores again. In the grid the pad moves by
 // rows and columns (not by measured frames), so it never stalls on a row that has not
 // been built yet.
 
@@ -143,6 +143,9 @@ struct CouchLibrary: View {
                     .couchFocusable("lib.search", activate: startSearch)
                     .accessibilityLabel("Search")
             }
+            CouchIconPill(symbol: "arrow.clockwise", spinning: catalog.refreshing)
+                .couchFocusable("lib.refresh") { catalog.refreshAll() }
+                .accessibilityLabel(catalog.refreshing ? "Refreshing" : "Refresh")
             CouchIconPill(symbol: byName ? "textformat" : "clock")
                 .couchFocusable("lib.sort") { byName.toggle() }
                 .accessibilityLabel(byName ? "Sorted by name" : "Sorted by last played")
@@ -158,7 +161,8 @@ struct CouchLibrary: View {
     private var hints: [CouchHint] {
         [CouchHint(button: .a, title: "Open"),
          CouchHint(button: .y, title: byName ? "Recent" : "Name"),
-         CouchHint(button: .x, title: "Search")]
+         CouchHint(button: .x, title: "Search"),
+         CouchHint(button: .options, title: "Refresh")]
     }
 
     private func handlers(_ items: [CouchTitle]) -> CouchHandlers {
@@ -168,6 +172,7 @@ struct CouchLibrary: View {
                 .lb: { switchTab(-1) }, .rb: { switchTab(1) },
                 .y: { byName.toggle() },
                 .x: startSearch,
+                .options: { catalog.refreshAll() },
                 .b: { if searching { search = ""; searching = false } else { switchTab(-1) } },
                 .menu: openSettings,
             ],
@@ -178,7 +183,7 @@ struct CouchLibrary: View {
     /// Rows and columns in the grid; from the filters, down goes to the grid's first row.
     private func gridMove(_ move: CouchMove, _ items: [CouchTitle]) -> Bool {
         guard let id = focus.focused else { return false }
-        if id.hasPrefix("lib.filter.") || id == "lib.search" || id == "lib.sort" {
+        if id.hasPrefix("lib.filter.") || id == "lib.search" || id == "lib.refresh" || id == "lib.sort" {
             guard move == .down, let first = items.first else { return false }
             focus.setFocus("lib.card." + first.id); return true
         }
@@ -204,9 +209,12 @@ struct CouchLibrary: View {
 /// A round icon control in a header row.
 struct CouchIconPill: View {
     let symbol: String
+    /// Turns the icon while its work runs (Refresh).
+    var spinning = false
     @Environment(\.couchFocused) private var focused
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        Image(systemName: symbol)
+        icon
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(focused ? Couch.ground : Couch.secondary)
             .frame(width: 42, height: 42)
@@ -214,5 +222,16 @@ struct CouchIconPill: View {
             .overlay { Circle().strokeBorder(Couch.text, lineWidth: 3).padding(-5).opacity(focused ? 1 : 0) }
             .scaleEffect(focused ? 1.06 : 1)
             .animation(Couch.focusSpring, value: focused)
+    }
+
+    @ViewBuilder private var icon: some View {
+        if spinning && !reduceMotion {
+            TimelineView(.animation) { time in
+                Image(systemName: symbol)
+                    .rotationEffect(.degrees(time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360))
+            }
+        } else {
+            Image(systemName: symbol).opacity(spinning ? 0.4 : 1)
+        }
     }
 }
