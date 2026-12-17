@@ -1496,6 +1496,8 @@ extension GameRecommendations {
                    programs: ["stardew valley.exe"], steamPrograms: [], list: stardewValley),
         SteamTitle(appIDs: [4344930], folders: ["pizzapocalypse 2 demo"],
                    programs: ["pizzapocalypsesoh-win64-shipping.exe"], steamPrograms: ["pizzapocalypsesoh.exe"], list: pizzapocalypseDemo),
+        SteamTitle(appIDs: [1799840, 4081520], folders: ["queensdomain", "queen's domain demo"],
+                   programs: ["queensdomain-win64-shipping.exe"], steamPrograms: ["queensdomain.exe"], list: queensDomain),
         SteamTitle(appIDs: [2400160], folders: ["glyphica"],
                    programs: ["neosphere.exe"], steamPrograms: [], list: glyphicaTypingSurvival),
         SteamTitle(appIDs: [3483510], folders: ["the adventures of elliot the millennium tales"],
@@ -2440,6 +2442,24 @@ extension GameRecommendations {
         env.MADEIRA_POWER_GOV_BAND_MJ = 2500
         env.MADEIRA_THREAD_QOS = Background Worker*=utility;Foreground Worker*=utility;BackgroundThreadPool*=utility;PSOPrecompilePool*=utility;IOThreadPool*=utility;UnknownThreadPool*=utility;Electra*=utility;FAsyncLoadingThread=utility;SlateLoadingThread*=utility;RenderThread 0=utility;RHIThread=utility;GameThread=user-initiated;RHISubmissionThread=user-initiated
         env.MADEIRA_CHILD_ARGS = PizzapocalypseSOH-Win64-Shipping.exe -dx11
+        """)
+
+    /// Queen's Domain (Steam App ID 1799840, Demo 4081520; UE4 DX11 via DXMT). Device-tested on Max's iPad Pro (M5)
+    /// at native 2420x1668 Epic uncapped (2026-12-17): baseline clamped to 1.61-1.80 GHz within 30 s (7.9-10.8 W,
+    /// Dec 11 run3 35-51 fps post-clamp) with PoolThread* + TaskGraphThread* consuming ~632 ms/s of P-core time.
+    /// Pinning engine worker pools, async/HTTP/network helpers, and Steam background threads to utility QoS +
+    /// MADEIRA_ECO_NATIVE = 1 kept every PoolThread* and TaskGraphThread* at 0.0 ms/s on P-cores (16 rules matched
+    /// 68 tids), delivering 118.28 fps avg / 119.10 median pre-clamp and 94.51 fps avg / 87.30 p10 sustained at
+    /// 2.00 W over 100 s (100/100 s >= 60 fps, 0 skipped presents).
+    static let queensDomain = GameRecommendation(
+        id: "queens-domain", title: "Queen's Domain", version: 1,
+        config: """
+        # Madeira's recommended settings for Queen's Domain.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_ECO_NATIVE = 1
+        env.MADEIRA_THREAD_QOS = PoolThread*=utility;TaskGraphThread*=utility;FAsync*=utility;FMediaTicker=utility;HttpManagerThread=utility;OnlineAsyncTaskThread*=utility;SocketThread=utility;CJobMgr*=utility;CHTTP*=utility;CSteam*=utility;CAppInfo*=utility;CFileWriter*=utility;CNet*=utility;COffline*=utility;IPC:CSteamEngine=utility;RTHeartBeat*=utility
         """)
 
     /// Glyphica: Typing Survival (Steam App ID 2400160). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD
