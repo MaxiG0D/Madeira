@@ -1229,6 +1229,8 @@ struct mad_resource {
     unsigned nxview, xview_cap;
     UINT64 reserved_bytes;   /* d3d12-tiled-resources: created by CreateReservedResource (fully backed), its tiles x 64 KB */
     UINT64 metal_bytes;      /* madeira-bcd metal-gap: a standalone texture, as Metal sizes it (0 = not counted) */
+    DXGI_FORMAT planar;      /* NV12 / P010 / P016: the format it was created with; desc.Format is then its luma plane's */
+    struct mad_resource *chroma;   /* ... and its second plane, a half-size texture of its own (see mad_planar_formats) */
 };
 /* srv_res / uav_res membership, O(1) through the resource's slot (the linear
  * scan it replaces ran over ~15,000 textures on every view creation). */
@@ -1485,6 +1487,8 @@ struct mad_rootsig;
 static UINT mad_root_layout(const struct mad_rootsig *rs, UINT offsets[32]);
 static int mad_tiled_on(void);   /* d3d12-tiled-resources (opt-in), see TILED RESOURCES */
 
+static int mad_planar_formats(DXGI_FORMAT f, DXGI_FORMAT *luma, DXGI_FORMAT *chroma);
+
 static HRESULT mad_creation_failure(struct mad_device *d, const char *what) {
     if (d && !d->device_lost && MTLDevice_recommendedMaxWorkingSetSize(d->mtl_device) == 0) {
         InterlockedExchange(&d->device_lost, 1);
@@ -1496,6 +1500,7 @@ static HRESULT mad_creation_failure(struct mad_device *d, const char *what) {
     return E_OUTOFMEMORY;
 }
 
+static HRESULT mad_dn_get(struct mad_obj *o, void **out);
 static HRESULT mad_qi(struct mad_obj *o, REFIID riid, void **out, int is_device_child) {
     if (!out) return E_POINTER;
     *out = NULL;
@@ -1506,6 +1511,7 @@ static HRESULT mad_qi(struct mad_obj *o, REFIID riid, void **out, int is_device_
         *out = o;
         return S_OK;
     }
+    if (IsEqualGUID(riid, &IID_ID3DDestructionNotifier)) return mad_dn_get(o, out);
     /* ml888: a refused interface on ANY object is named. The ID3D12Resource1
      * refusal that nulled the engine's RHI resource was invisible because only
      * the device logged its refusals. */
@@ -1585,8 +1591,72 @@ static HRESULT mad_pd_store(const void *obj, REFGUID g, UINT n, const void *d, I
 }
 static HRESULT mad_pd_set(const void *obj, REFGUID g, UINT n, const void *d) { return mad_pd_store(obj, g, n, d, NULL); }
 static HRESULT mad_pd_set_iface(const void *obj, REFGUID g, const IUnknown *i) { return mad_pd_store(obj, g, 0, NULL, (IUnknown *)i); }
+/* ID3DDestructionNotifier, which every D3D12 object answers QueryInterface for. Unreal's Electra
+ * player asks each upload buffer it places for it, without checking the result, to learn when the
+ * buffer's part of the heap is free again: refusing it was a read through NULL on the video decoder
+ * thread (Pizzapocalypse's tutorial videos). The notifier is part of its object: it counts the
+ * object's references, and it and its callbacks live here until the object is destroyed, when each
+ * callback still registered runs once with no lock held. */
+struct mad_dn_cb { PFN_DESTRUCTION_CALLBACK fn; void *data; UINT id; struct mad_dn_cb *next; };
+struct mad_dn { ID3DDestructionNotifierVtbl *vtbl; struct mad_obj *obj; struct mad_dn_cb *cbs; UINT last_id; struct mad_dn *next; };
+static struct mad_dn *g_dn[256]; static SRWLOCK g_dn_lock = SRWLOCK_INIT; static volatile LONG g_dn_count;
+static HRESULT STDMETHODCALLTYPE dn_QI(ID3DDestructionNotifier *This, REFIID riid, void **out) {
+    return IUnknown_QueryInterface((IUnknown *)((struct mad_dn *)This)->obj, riid, out);
+}
+static ULONG STDMETHODCALLTYPE dn_AddRef(ID3DDestructionNotifier *This) { return IUnknown_AddRef((IUnknown *)((struct mad_dn *)This)->obj); }
+static ULONG STDMETHODCALLTYPE dn_Release(ID3DDestructionNotifier *This) { return IUnknown_Release((IUnknown *)((struct mad_dn *)This)->obj); }
+static HRESULT STDMETHODCALLTYPE dn_Register(ID3DDestructionNotifier *This, PFN_DESTRUCTION_CALLBACK fn, void *data, UINT *id) {
+    struct mad_dn *n = (struct mad_dn *)This; struct mad_dn_cb *c;
+    if (!fn) return DXGI_ERROR_INVALID_CALL;
+    if (!(c = calloc(1, sizeof *c))) return E_OUTOFMEMORY;
+    c->fn = fn; c->data = data;
+    AcquireSRWLockExclusive(&g_dn_lock);
+    c->id = ++n->last_id; c->next = n->cbs; n->cbs = c;
+    if (id) *id = c->id;
+    ReleaseSRWLockExclusive(&g_dn_lock);
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE dn_Unregister(ID3DDestructionNotifier *This, UINT id) {
+    struct mad_dn *n = (struct mad_dn *)This; struct mad_dn_cb **pp, *c = NULL;
+    AcquireSRWLockExclusive(&g_dn_lock);
+    for (pp = &n->cbs; *pp; pp = &(*pp)->next) if ((*pp)->id == id) { c = *pp; *pp = c->next; break; }
+    ReleaseSRWLockExclusive(&g_dn_lock);
+    if (!c) return DXGI_ERROR_NOT_FOUND;
+    free(c);
+    return S_OK;
+}
+static ID3DDestructionNotifierVtbl g_dn_vtbl = { dn_QI, dn_AddRef, dn_Release, dn_Register, dn_Unregister };
+static HRESULT mad_dn_get(struct mad_obj *o, void **out) {
+    struct mad_dn *n, *fresh = calloc(1, sizeof *fresh); unsigned h = mad_pd_hash(o);
+    if (!fresh) return E_OUTOFMEMORY;
+    AcquireSRWLockExclusive(&g_dn_lock);
+    for (n = g_dn[h]; n && n->obj != o; n = n->next) ;
+    if (!n) {
+        n = fresh; fresh = NULL;
+        n->vtbl = &g_dn_vtbl; n->obj = o; n->next = g_dn[h]; g_dn[h] = n;
+        InterlockedIncrement(&g_dn_count);
+    }
+    ReleaseSRWLockExclusive(&g_dn_lock);
+    free(fresh);
+    InterlockedIncrement(&o->refs);
+    *out = n;
+    return S_OK;
+}
+static void mad_dn_fire(const void *obj) {   /* obj's last reference is gone: nobody else can reach its notifier */
+    struct mad_dn **pp, *n = NULL; struct mad_dn_cb *c, *next, *rev = NULL;
+    if (!g_dn_count) return;
+    AcquireSRWLockExclusive(&g_dn_lock);
+    for (pp = &g_dn[mad_pd_hash(obj)]; *pp; pp = &(*pp)->next)
+        if ((const void *)(*pp)->obj == obj) { n = *pp; *pp = n->next; InterlockedDecrement(&g_dn_count); break; }
+    ReleaseSRWLockExclusive(&g_dn_lock);
+    if (!n) return;
+    for (c = n->cbs; c; c = next) { next = c->next; c->next = rev; rev = c; }   /* in the order they were registered */
+    for (c = rev; c; c = next) { next = c->next; c->fn(c->data); free(c); }
+    free(n);
+}
 static void mad_pd_purge(const void *obj) {
     struct mad_pd *old;
+    mad_dn_fire(obj);
     if (!g_pd_count) return;
     AcquireSRWLockExclusive(&g_pd_lock);
     old = mad_pd_unlink_locked(obj, NULL);
@@ -1972,6 +2042,14 @@ struct mad_list {
     struct mad_list *snap_next;
 };
 
+static inline struct mad_cmd *mad_list_push_raw(struct mad_list *l, enum mad_ck kind) {
+    struct mad_cmd *c;
+    if (l->closed) return NULL;
+    if (l->ncmds >= l->ccap && !mad_grow((void **)&l->cmds, &l->ccap, l->ncmds + 1, sizeof *l->cmds)) return NULL;
+    c = &l->cmds[l->ncmds++];
+    c->kind = kind;
+    return c;
+}
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
     struct mad_cmd *c;
     if (l->closed) return NULL;
@@ -1984,7 +2062,7 @@ static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
 static void mad_list_note_used(struct mad_list *l, struct mad_resource *r) {
     unsigned i, from = l->nused > 64 ? l->nused - 64 : 0;
     if (!r) return;
-    for (i = from; i < l->nused; i++) if (l->used[i] == r) return;
+    for (i = l->nused; i > from; i--) if (l->used[i - 1] == r) return;
     if (mad_grow((void **)&l->used, &l->ucap, l->nused + 1, sizeof *l->used)) l->used[l->nused++] = r;
 }
 
@@ -2291,6 +2369,7 @@ struct mad_vis_batch {
     UINT64 evseq;   /* ml1092: End and Resolve events keep their program order */
     struct mad_vis_query *q; unsigned nq, qcap;
     struct mad_vis_resolve *r; unsigned nr, rcap;
+    unsigned *end_ord, nend, end_cap; int end_ord_oom;
 };
 static struct mad_vis_batch *mad_vis_get(struct mad_exec *e);
 static obj_handle_t mad_vis_chunk(struct mad_exec *e, struct mad_vis_batch *v, UINT64 slot, void **cpu_out);
@@ -11976,6 +12055,13 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
             f->Support1 = D3D12_FORMAT_SUPPORT1_IA_VERTEX_BUFFER;
             return S_OK;
         }
+        {
+            DXGI_FORMAT y, uv;
+            if (mad_planar_formats(f->Format, &y, &uv)) {   /* sampled through its planes' views; no video decoder is claimed */
+                f->Support1 = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_SHADER_LOAD | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+                return S_OK;
+            }
+        }
         if (!mad_map_texture_format(f->Format, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, &pf, &is_depth)) return E_FAIL;
         if (is_depth) {
             f->Support1 = D3D12_FORMAT_SUPPORT1_TEXTURE2D | D3D12_FORMAT_SUPPORT1_TEXTURECUBE | D3D12_FORMAT_SUPPORT1_SHADER_LOAD |
@@ -12030,6 +12116,7 @@ static HRESULT STDMETHODCALLTYPE device_CheckFeatureSupport(ID3D12Device *This,
         D3D12_FEATURE_DATA_FORMAT_INFO *fi = data;
         enum WMTPixelFormat pf; int is_depth;
         if (size < sizeof *fi) return E_INVALIDARG;
+        { DXGI_FORMAT y, uv; if (mad_planar_formats(fi->Format, &y, &uv)) { fi->PlaneCount = 2; return S_OK; } }
         if (fi->Format != DXGI_FORMAT_UNKNOWN && !mad_map_texture_format(fi->Format, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, &pf, &is_depth)) return E_INVALIDARG;
         fi->PlaneCount = (fi->Format != DXGI_FORMAT_UNKNOWN && is_depth && pf == WMTPixelFormatDepth32Float_Stencil8) ? 2 : 1;
         return S_OK;
@@ -12377,6 +12464,48 @@ static void mad_format_info(DXGI_FORMAT f, UINT *bytes, UINT *block) {
 
 static UINT64 mad_align(UINT64 v, UINT64 a) { return (v + a - 1) & ~(a - 1); }
 
+/* TWO-PLANE VIDEO FORMATS. NV12, P010 and P016 hold full-size luma (plane 0) and interleaved
+ * chroma at half the width and height (plane 1). D3D12 applications only ever touch one plane at a
+ * time: they copy into it by subresource index (plane 1 follows every mip and slice of plane 0) and
+ * read it through an R8 / R8G8 (R16 / R16G16) view with PlaneSlice. So a planar texture here is two
+ * ordinary ones: the resource itself, with the luma plane's format, and `chroma`, behind it in the
+ * same heap. GetDesc answers the format the application asked for. Unreal's Electra player hands
+ * every decoded frame over in an NV12 texture; refusing them left its videos black. */
+static int mad_planar_formats(DXGI_FORMAT f, DXGI_FORMAT *luma, DXGI_FORMAT *chroma) {
+    if (f == DXGI_FORMAT_NV12) { *luma = DXGI_FORMAT_R8_UNORM; *chroma = DXGI_FORMAT_R8G8_UNORM; return 1; }
+    if (f == DXGI_FORMAT_P010 || f == DXGI_FORMAT_P016) { *luma = DXGI_FORMAT_R16_UNORM; *chroma = DXGI_FORMAT_R16G16_UNORM; return 1; }
+    return 0;
+}
+/* The two planes' descriptions; 0 when the format is not planar or the shape is one D3D12 refuses. */
+static int mad_planar_descs(const D3D12_RESOURCE_DESC *d, D3D12_RESOURCE_DESC pl[2]) {
+    DXGI_FORMAT y, uv;
+    if (d->Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || !mad_planar_formats(d->Format, &y, &uv)) return 0;
+    if (!d->Width || !d->Height || (d->Width & 1) || (d->Height & 1) || d->SampleDesc.Count > 1) return 0;
+    pl[0] = *d; pl[0].Format = y;
+    pl[1] = *d; pl[1].Format = uv; pl[1].Width = d->Width / 2; pl[1].Height = d->Height / 2;
+    if (pl[1].MipLevels > 1) {   /* the smallest luma mips may have no half-size chroma level of their own in Metal */
+        UINT64 m = pl[1].Width > pl[1].Height ? pl[1].Width : pl[1].Height; UINT n = 1;
+        while (m > 1) { n++; m >>= 1; }
+        if (pl[1].MipLevels > n) return 0;
+    }
+    return 1;
+}
+/* The plane a subresource index names, and its index within that plane. */
+static struct mad_resource *mad_plane_sub(struct mad_resource *r, UINT *sub) {
+    if (r->chroma) {
+        UINT n = (r->desc.MipLevels ? r->desc.MipLevels : 1) * (r->desc.DepthOrArraySize ? r->desc.DepthOrArraySize : 1);
+        if (*sub >= n) { *sub -= n; return r->chroma; }
+    }
+    return r;
+}
+/* The plane a view names: PlaneSlice, or a two-component format, which only the chroma plane takes. */
+static struct mad_resource *mad_plane_view(struct mad_resource *r, DXGI_FORMAT f, UINT plane) {
+    if (!r || !r->chroma) return r;
+    if (plane == 1 || (f >= DXGI_FORMAT_R16G16_TYPELESS && f <= DXGI_FORMAT_R16G16_SINT) ||
+        (f >= DXGI_FORMAT_R8G8_TYPELESS && f <= DXGI_FORMAT_R8G8_SINT)) return r->chroma;
+    return r;
+}
+
 /* mip0-full. D3D12 reads a texture's MipLevels = 0 as the full
  * chain, 1 + floor(log2) of its largest dimension, and GetDesc answers that
  * count. This runtime kept the 0 -- GetDesc answered 0 -- and made one level.
@@ -12418,15 +12547,24 @@ static void STDMETHODCALLTYPE device_GetCopyableFootprints(ID3D12Device *This,
     desc = mad_desc_mips(desc, &dfix);   /* mip0-full */
     mips = desc->MipLevels ? desc->MipLevels : 1;
     (void)This;
-    mad_format_info(desc->Format, &bytes, &block);
+    DXGI_FORMAT pfmt[2] = { desc->Format, desc->Format }, fpf = desc->Format;
+    int planar = mad_planar_formats(desc->Format, &pfmt[0], &pfmt[1]);
+    UINT plane_subs = mips * (desc->DepthOrArraySize ? desc->DepthOrArraySize : 1);
+    if (!planar) mad_format_info(desc->Format, &bytes, &block);
     for (i = 0; i < count; i++) {
-        UINT s = first + i, mip = s % mips;
+        UINT s = first + i, mip = s % mips, plane = planar && s >= plane_subs;
         UINT64 w, h, d, rowbytes, pitch, rows;
+        if (planar) {   /* each plane is copied in its own format: R8 / R8G8 (R16 / R16G16), typeless as D3D12 answers */
+            mad_format_info(pfmt[plane], &bytes, &block);
+            fpf = pfmt[plane] == DXGI_FORMAT_R8_UNORM ? DXGI_FORMAT_R8_TYPELESS : pfmt[plane] == DXGI_FORMAT_R8G8_UNORM ? DXGI_FORMAT_R8G8_TYPELESS
+                : pfmt[plane] == DXGI_FORMAT_R16_UNORM ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_R16G16_TYPELESS;
+        }
         if (desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
             w = desc->Width; h = 1; d = 1; rowbytes = desc->Width;
         } else {
             w = desc->Width >> mip; if (!w) w = 1;
             h = desc->Height >> mip; if (!h) h = 1;
+            if (plane) { w = (desc->Width / 2) >> mip; if (!w) w = 1; h = (desc->Height / 2) >> mip; if (!h) h = 1; }
             d = 1;
             if (desc->Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) {
                 d = desc->DepthOrArraySize >> mip; if (!d) d = 1;
@@ -12438,7 +12576,7 @@ static void STDMETHODCALLTYPE device_GetCopyableFootprints(ID3D12Device *This,
         offset = mad_align(offset, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
         if (layouts) {
             layouts[i].Offset = offset;
-            layouts[i].Footprint.Format = desc->Format;
+            layouts[i].Footprint.Format = fpf;
             layouts[i].Footprint.Width = (UINT)w;
             layouts[i].Footprint.Height = (UINT)h;
             layouts[i].Footprint.Depth = (UINT)d;
@@ -12461,7 +12599,18 @@ static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllo
         const D3D12_RESOURCE_DESC *d = mad_desc_mips(&descs[i], &dfix);   /* mip0-full: the size of what creation makes */
         UINT64 bytes = 0, a = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT, msz = 0, mal = 0;
         struct mad_device *md = (struct mad_device *)This;
-        if (d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+        D3D12_RESOURCE_DESC pl[2];
+        if (mad_planar_descs(d, pl)) {   /* the luma plane, then the chroma plane at its own alignment, as mad_create_planar places them */
+            UINT k;
+            for (k = 0; k < 2; k++) {
+                struct WMTTextureInfo ti; enum WMTPixelFormat pf; int isd; UINT64 psz = 0, pal = 0;
+                if (mad_texinfo_from_desc(&pl[k], &ti, &pf, &isd)) MTLDevice_heapTextureSizeAndAlign(md->mtl_device, &ti, &psz, &pal);
+                if (!pal) pal = 1;
+                if (pal > mal) mal = pal;
+                msz = mad_align(msz, pal) + psz;
+            }
+            device_GetCopyableFootprints(This, d, 0, 2 * (d->MipLevels ? d->MipLevels : 1) * (d->DepthOrArraySize ? d->DepthOrArraySize : 1), 0, NULL, NULL, NULL, &bytes);
+        } else if (d->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
             bytes = d->Width;
             MTLDevice_heapBufferSizeAndAlign(md->mtl_device, d->Width ? d->Width : 1, WMTResourceStorageModePrivate, &msz, &mal);   /* ml1145 */
         } else {
@@ -12496,10 +12645,12 @@ static D3D12_RESOURCE_ALLOCATION_INFO * STDMETHODCALLTYPE device_GetResourceAllo
 static D3D12_RESOURCE_DESC1 * STDMETHODCALLTYPE res_GetDesc1(ID3D12Resource2 *This, D3D12_RESOURCE_DESC1 *ret) {
     memset(ret, 0, sizeof *ret);
     memcpy(ret, &((struct mad_resource *)This)->desc, sizeof(D3D12_RESOURCE_DESC));   /* DESC is a prefix of DESC1 */
+    if (((struct mad_resource *)This)->planar) ret->Format = ((struct mad_resource *)This)->planar;
     return ret;
 }
 static D3D12_RESOURCE_DESC * STDMETHODCALLTYPE res_GetDesc(ID3D12Resource *This, D3D12_RESOURCE_DESC *ret) {
     *ret = ((struct mad_resource *)This)->desc;
+    if (((struct mad_resource *)This)->planar) ret->Format = ((struct mad_resource *)This)->planar;
     return ret;
 }
 
@@ -14470,13 +14621,19 @@ static void STDMETHODCALLTYPE list_BeginQuery(ID3D12GraphicsCommandList *This, I
         D3D12_QUERY_TYPE type, UINT index) {
     struct mad_cmd *c;
     if (!heap || !mad_query_is_occlusion(type)) return;   /* ml1088: only occlusion is counted; the rest resolve to zero */
-    if ((c = mad_list_push((struct mad_list *)This, MC_QUERY_BEGIN))) { c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index; }
+    if ((c = mad_list_push_raw((struct mad_list *)This, MC_QUERY_BEGIN))) {
+        c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index;
+        c->u.query.count = 0; c->u.query.dst = NULL; c->u.query.off = 0;
+    }
 }
 static void STDMETHODCALLTYPE list_EndQuery(ID3D12GraphicsCommandList *This, ID3D12QueryHeap *heap,
         D3D12_QUERY_TYPE type, UINT index) {
     struct mad_cmd *c;
     if (!heap || !mad_query_is_occlusion(type)) return;
-    if ((c = mad_list_push((struct mad_list *)This, MC_QUERY_END))) { c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index; }
+    if ((c = mad_list_push_raw((struct mad_list *)This, MC_QUERY_END))) {
+        c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index;
+        c->u.query.count = 0; c->u.query.dst = NULL; c->u.query.off = 0;
+    }
 }
 static void STDMETHODCALLTYPE list_ResolveQueryData(ID3D12GraphicsCommandList *This, ID3D12QueryHeap *heap,
         D3D12_QUERY_TYPE type, UINT start, UINT count, ID3D12Resource *dst, UINT64 offset) {
@@ -14553,6 +14710,12 @@ static void exec_query_end(struct mad_exec *e, const struct mad_cmd *c) {
         if (rec->heap == c->u.query.heap && rec->index == c->u.query.index && rec->e == ~(UINT64)0) {
             rec->e = mad_vis_read_off(e, v);
             rec->end_seq = ++v->evseq;   /* ml1092 */
+            if (!v->end_ord_oom) {
+                if (mad_grow((void **)&v->end_ord, &v->end_cap, v->nend + 1, sizeof *v->end_ord))
+                    v->end_ord[v->nend++] = k - 1;
+                else
+                    v->end_ord_oom = 1;
+            }
             if (v->active) v->active--;
             return;
         }
@@ -14585,7 +14748,9 @@ static void mad_vis_flush(struct mad_queue *q, obj_handle_t cb) {
     (void)v;
 }
 static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
-    unsigned k, j;
+    unsigned k, j, ei = 0;
+    struct mad_queryheap *locked_heap = NULL;
+    LONG nonzero = 0;
     static unsigned said_nocpu;
     MTLCommandBuffer_waitUntilCompleted(v->cb);
     /* ml1092: a query's value is PUBLISHED at its End, in program order with
@@ -14597,32 +14762,54 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
         struct mad_vis_query *rq_ = (rec_); UINT64 sum_ = 0, s_, end_ = rq_->e == ~(UINT64)0 ? v->next : rq_->e; \
         for (s_ = rq_->b; s_ < end_; s_++) { unsigned ix_ = (unsigned)(s_ / MAD_VIS_SLOTS); \
             if (ix_ < v->nchunks) sum_ += ((const UINT64 *)v->chunks[ix_].cpu)[s_ % MAD_VIS_SLOTS]; } \
-        if (rq_->index < rq_->heap->desc.Count) { EnterCriticalSection(&rq_->heap->lock); rq_->heap->results[rq_->index] = sum_; LeaveCriticalSection(&rq_->heap->lock); } \
-        if (sum_) InterlockedIncrement(&g_vis_nonzero); rq_->applied = 1; } while (0)
+        if (rq_->index < rq_->heap->desc.Count) { \
+            if (locked_heap != rq_->heap) { \
+                if (locked_heap) LeaveCriticalSection(&locked_heap->lock); \
+                locked_heap = rq_->heap; EnterCriticalSection(&locked_heap->lock); \
+            } \
+            rq_->heap->results[rq_->index] = sum_; \
+        } \
+        if (sum_) nonzero++; \
+        rq_->applied = 1; } while (0)
     for (k = 0; k < v->nr; k++) {
         struct mad_vis_resolve *r = &v->r[k];
-        for (j = 0; j < v->nq; j++)
-            if (!v->q[j].applied && v->q[j].end_seq < r->seq) MAD_VIS_APPLY(&v->q[j]);
+        if (!v->end_ord_oom) {
+            while (ei < v->nend && v->q[v->end_ord[ei]].end_seq < r->seq) {
+                struct mad_vis_query *q = &v->q[v->end_ord[ei++]];
+                if (!q->applied) MAD_VIS_APPLY(q);
+            }
+        } else {
+            for (j = 0; j < v->nq; j++)
+                if (!v->q[j].applied && v->q[j].end_seq < r->seq) MAD_VIS_APPLY(&v->q[j]);
+        }
         if (r->dst->cpu && r->off + (UINT64)r->count * 8 <= r->dst->size && r->start + r->count <= r->heap->desc.Count) {
             UINT64 *out = (UINT64 *)((char *)r->dst->cpu + r->off);
-            EnterCriticalSection(&r->heap->lock);
+            if (locked_heap != r->heap) {
+                if (locked_heap) LeaveCriticalSection(&locked_heap->lock);
+                locked_heap = r->heap; EnterCriticalSection(&locked_heap->lock);
+            }
             for (j = 0; j < r->count; j++) {
                 UINT64 val = r->heap->results[r->start + j];
                 if (g_occlusion_visible > 0) val = (r->type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) ? 1u : (1u << 20);   /* ml1103 */
                 out[j] = (r->type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) ? (val ? 1u : 0u) : val;
             }
-            LeaveCriticalSection(&r->heap->lock);
             InterlockedExchangeAdd(&g_vis_resolved, (LONG)r->count);
-        } else if (said_nocpu++ < 4)
+        } else if (said_nocpu++ < 4) {
+            if (locked_heap) { LeaveCriticalSection(&locked_heap->lock); locked_heap = NULL; }
             d3d12_log("[madeira-d3d12] ml1088 ResolveQueryData into a buffer the CPU cannot write (%s, %u queries from %u); not delivered\n",
                       r->dst->cpu ? "range" : "GPU-only", r->count, r->start);
-        qheap_Release((ID3D12QueryHeap *)r->heap);
-        ID3D12Resource_Release((ID3D12Resource *)r->dst);
+        }
     }
     for (k = 0; k < v->nq; k++) {   /* ml1092: ended after the last resolve, or never ended */
         if (!v->q[k].applied) MAD_VIS_APPLY(&v->q[k]);
-        qheap_Release((ID3D12QueryHeap *)v->q[k].heap);
     }
+    if (locked_heap) { LeaveCriticalSection(&locked_heap->lock); locked_heap = NULL; }
+    if (nonzero) InterlockedExchangeAdd(&g_vis_nonzero, nonzero);
+    for (k = 0; k < v->nr; k++) {
+        qheap_Release((ID3D12QueryHeap *)v->r[k].heap);
+        ID3D12Resource_Release((ID3D12Resource *)v->r[k].dst);
+    }
+    for (k = 0; k < v->nq; k++) qheap_Release((ID3D12QueryHeap *)v->q[k].heap);
 #undef MAD_VIS_APPLY
     EnterCriticalSection(&d->ring_lock);
     for (k = 0; k < v->nchunks; k++) {
@@ -14632,7 +14819,7 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
     }
     LeaveCriticalSection(&d->ring_lock);
     NSObject_release(v->cb);
-    free(v->chunks); free(v->q); free(v->r); free(v);
+    free(v->end_ord); free(v->chunks); free(v->q); free(v->r); free(v);
 }
 /* At retire: every batch committed up to and including this one has completed
  * (one Metal queue, in order), so deliver all of them, in order. */
@@ -14889,6 +15076,7 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
     struct mad_resource *r = (struct mad_resource *)This;
     LONG n = InterlockedDecrement(&r->refs);
     if (n == 0) { mad_pd_purge(This);   /* ml1143 */
+        if (r->chroma) { ID3D12Resource_Release((ID3D12Resource *)r->chroma); r->chroma = NULL; }   /* a planar texture's second plane */
         /* The backend owns the storage, so releasing the buffer is the whole
          * teardown; there is no separate free to order against it. */
         mad_untrack(r->owner, r);
@@ -14947,7 +15135,7 @@ static ULONG STDMETHODCALLTYPE res_Release(ID3D12Resource *This) {
             if (md) {
                 EnterCriticalSection(&md->heap_lock);
                 if (mad_grow((void **)&md->mhret, &md->mhret_cap, md->nmhret + 1, sizeof *md->mhret)) {
-                    md->mhret[md->nmhret].heap = 0; md->mhret[md->nmhret].mem = r->own_mem;
+                    md->mhret[md->nmhret].heap = 0; md->mhret[md->nmhret].obj = 0; md->mhret[md->nmhret].mem = r->own_mem;   /* obj: the slot may still hold a texture already released */
                     md->mhret[md->nmhret].serial = (UINT64)md->gpu_serial; md->nmhret++; queued = 1;
                 }
                 LeaveCriticalSection(&md->heap_lock);
@@ -15221,6 +15409,29 @@ static int mad_texinfo_from_desc(const D3D12_RESOURCE_DESC *desc, struct WMTText
 static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
                                       const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out,
                                       struct mad_memheap *ph, UINT64 poff);
+/* NV12 / P010 / P016 (see mad_planar_formats): the luma texture is the resource, the chroma one hangs off it. */
+static HRESULT mad_create_planar(struct mad_device *d, D3D12_HEAP_TYPE heap_type, const D3D12_RESOURCE_DESC *desc,
+                                 const D3D12_RESOURCE_DESC pl[2], REFIID riid, void **out, struct mad_memheap *ph, UINT64 poff) {
+    struct mad_resource *y = NULL, *uv = NULL; HRESULT hr; static LONG said;
+    UINT64 uvoff = poff;
+    if (ph && ph->mtl) {
+        struct WMTTextureInfo ti; enum WMTPixelFormat pf; int isd; UINT64 ysz = 0, yal = 0, usz = 0, ual = 0;
+        if (mad_texinfo_from_desc(&pl[0], &ti, &pf, &isd)) MTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &ysz, &yal);
+        if (mad_texinfo_from_desc(&pl[1], &ti, &pf, &isd)) MTLDevice_heapTextureSizeAndAlign(d->mtl_device, &ti, &usz, &ual);
+        uvoff = poff + mad_align(ysz, ual ? ual : 1);
+    }
+    hr = mad_create_resource_at(d, heap_type, &pl[0], &IID_ID3D12Resource, (void **)&y, ph, poff);
+    if (FAILED(hr)) return hr;
+    hr = mad_create_resource_at(d, heap_type, &pl[1], &IID_ID3D12Resource, (void **)&uv, ph, uvoff);
+    if (FAILED(hr)) { ID3D12Resource_Release((ID3D12Resource *)y); return hr; }
+    y->chroma = uv; y->planar = desc->Format;
+    if (InterlockedIncrement(&said) <= 8)
+        d3d12_log("[planar] dx%u %llux%u: luma r#%u + chroma r#%u%s\n", (unsigned)desc->Format, (unsigned long long)desc->Width, desc->Height,
+                  y->serial, uv->serial, y->placed_heap && uv->placed_heap ? ", both in the application's heap" : "");
+    hr = ID3D12Resource_QueryInterface((ID3D12Resource *)y, riid, out);
+    ID3D12Resource_Release((ID3D12Resource *)y);
+    return hr;
+}
 static HRESULT mad_create_resource(struct mad_device *d, D3D12_HEAP_TYPE heap_type,
                                    const D3D12_RESOURCE_DESC *desc, REFIID riid, void **out) {
     return mad_create_resource_at(d, heap_type, desc, riid, out, NULL, 0);
@@ -15233,6 +15444,10 @@ static HRESULT mad_create_resource_at(struct mad_device *d, D3D12_HEAP_TYPE heap
     D3D12_RESOURCE_DESC dfix; int mip0 = 0;
     if (desc->Dimension == D3D12_RESOURCE_DIMENSION_UNKNOWN) { mad_refuse_log(desc, heap_type, "dimension UNKNOWN"); return E_INVALIDARG; }
     if (desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER && !desc->MipLevels) { mip0 = 1; desc = mad_desc_mips(desc, &dfix); }   /* mip0-full */
+    {
+        D3D12_RESOURCE_DESC pl[2];
+        if (mad_planar_descs(desc, pl)) return mad_create_planar(d, heap_type, desc, pl, riid, out, ph, poff);
+    }
 
     r = calloc(1, sizeof *r);
     if (!r) return E_OUTOFMEMORY;
@@ -15477,7 +15692,7 @@ static ULONG STDMETHODCALLTYPE memheap_Release(ID3D12Heap *This) {
             InterlockedExchangeAdd64(&g_mheap_bytes, -(LONG64)h->desc.SizeInBytes);   /* madeira-bcd metal-gap: queued frees are counted apart */
             EnterCriticalSection(&hd->heap_lock);
             if (mad_grow((void **)&hd->mhret, &hd->mhret_cap, hd->nmhret + 1, sizeof *hd->mhret)) {
-                hd->mhret[hd->nmhret].heap = h->mtl; hd->mhret[hd->nmhret].serial = (UINT64)hd->gpu_serial; hd->mhret[hd->nmhret].mem = NULL; hd->nmhret++; queued = 1;
+                hd->mhret[hd->nmhret].heap = h->mtl; hd->mhret[hd->nmhret].obj = 0; hd->mhret[hd->nmhret].serial = (UINT64)hd->gpu_serial; hd->mhret[hd->nmhret].mem = NULL; hd->nmhret++; queued = 1;
             }
             LeaveCriticalSection(&hd->heap_lock);
             if (!queued) { mad_unresident(hd, h->mtl); NSObject_release(h->mtl); }
@@ -16582,6 +16797,9 @@ static void STDMETHODCALLTYPE device_CreateShaderResourceView(ID3D12Device *This
     if (!e) return;
     if (g_sd_state > 0) mad_dg_write(e, 1, "CreateShaderResourceView");   /* madeira-bcd: desc-guard */
     if (!r) { memset(e, 0, sizeof *e); return; }                                /* a null view */
+    if (r->chroma && desc)
+        r = mad_plane_view(r, desc->Format, desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2D ? desc->Texture2D.PlaneSlice
+                                          : desc->ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DARRAY ? desc->Texture2DArray.PlaneSlice : 0);
     if (r->buffer) {
         UINT64 stride = 4, first = 0, num = r->size / 4;
         if (desc && desc->ViewDimension == D3D12_SRV_DIMENSION_BUFFER) {
@@ -20369,7 +20587,7 @@ static void mad_record_root(struct mad_list *l, UINT index, UINT64 value, int re
         if (!said++) d3d12_log("[madeira-d3d12] root parameter index %u is beyond this build's limit\n", index);
         return;
     }
-    c = mad_list_push(l, MC_ROOT);
+    c = mad_list_push_raw(l, MC_ROOT);
     if (!c) return;
     c->u.root.index = index; c->u.root.value = value;
     if (!resolve && g_scbv_on > 0) l->rec_tab[0][index] = value;   /* madeira-bcd static-cbv: a table */
@@ -20457,7 +20675,7 @@ static void STDMETHODCALLTYPE list_IASetVertexBuffers(ID3D12GraphicsCommandList 
     struct mad_list *l = (struct mad_list *)This;
     UINT i;
     for (i = 0; i < n; i++) {
-        struct mad_cmd *c = mad_list_push(l, MC_VB);
+        struct mad_cmd *c = mad_list_push_raw(l, MC_VB);
         UINT64 off = 0;
         if (!c) return;
         c->u.vb.slot = start + i;
@@ -20465,6 +20683,10 @@ static void STDMETHODCALLTYPE list_IASetVertexBuffers(ID3D12GraphicsCommandList 
             c->u.vb.res = mad_resolve_address(l->device, views[i].BufferLocation, &off);
             c->u.vb.off = off;
             c->u.vb.stride = views[i].StrideInBytes;
+        } else {
+            c->u.vb.res = NULL;
+            c->u.vb.off = 0;
+            c->u.vb.stride = 0;
         }
     }
 }
@@ -20472,7 +20694,7 @@ static void STDMETHODCALLTYPE list_DrawInstanced(ID3D12GraphicsCommandList *This
         UINT vcount, UINT icount, UINT vstart, UINT istart) {
     struct mad_cmd *c;
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 0);   /* madeira-bcd static-cbv */
-    c = mad_list_push((struct mad_list *)This, MC_DRAW);
+    c = mad_list_push_raw((struct mad_list *)This, MC_DRAW);
     if (!c) return;
     c->u.draw.vcount = vcount; c->u.draw.icount = icount; c->u.draw.vstart = vstart; c->u.draw.istart = istart;
 }
@@ -20480,7 +20702,7 @@ static void STDMETHODCALLTYPE list_DrawIndexedInstanced(ID3D12GraphicsCommandLis
         UINT icount, UINT inst, UINT start, INT base, UINT istart) {
     struct mad_cmd *c;
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 0);   /* madeira-bcd static-cbv */
-    c = mad_list_push((struct mad_list *)This, MC_DRAW_INDEXED);
+    c = mad_list_push_raw((struct mad_list *)This, MC_DRAW_INDEXED);
     if (!c) return;
     c->u.drawi.icount = icount; c->u.drawi.inst = inst; c->u.drawi.start = start;
     c->u.drawi.base = base; c->u.drawi.istart = istart;
@@ -20488,7 +20710,7 @@ static void STDMETHODCALLTYPE list_DrawIndexedInstanced(ID3D12GraphicsCommandLis
 static void STDMETHODCALLTYPE list_Dispatch(ID3D12GraphicsCommandList *This, UINT x, UINT y, UINT z) {
     struct mad_cmd *c;
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 1);   /* madeira-bcd static-cbv */
-    c = mad_list_push((struct mad_list *)This, MC_DISPATCH);
+    c = mad_list_push_raw((struct mad_list *)This, MC_DISPATCH);
     if (c) { c->u.dispatch.x = x; c->u.dispatch.y = y; c->u.dispatch.z = z; }
 }
 static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *This, UINT n, const D3D12_RESOURCE_BARRIER *b) {
@@ -20642,12 +20864,15 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
     if (!dst || !src) return;
     d = (struct mad_resource *)dst->pResource; s = (struct mad_resource *)src->pResource;
     if (!d || !s) return;
+    UINT dsub = dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ? dst->SubresourceIndex : 0;
+    UINT ssub = src->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX ? src->SubresourceIndex : 0;
+    d = mad_plane_sub(d, &dsub); s = mad_plane_sub(s, &ssub);   /* NV12 and its like: the plane the index names */
     if (d->texture && !s->texture) {           /* upload: buffer -> texture */
         const D3D12_PLACED_SUBRESOURCE_FOOTPRINT *f = &src->PlacedFootprint;
         UINT w, h, dd;
         c = mad_list_push(l, MC_COPY_B2T);
         if (!c) return;
-        mad_subresource_plane(d, dst->SubresourceIndex, &c->u.bt.level, &c->u.bt.slice, &c->u.bt.plane);
+        mad_subresource_plane(d, dsub, &c->u.bt.level, &c->u.bt.slice, &c->u.bt.plane);
         mad_mip_dims(d, c->u.bt.level, &w, &h, &dd);
         mad_format_info(d->desc.Format, &bytes, &block);
         c->u.bt.tex = d; c->u.bt.buf = s; c->u.bt.off = f->Offset;
@@ -20673,7 +20898,7 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
         UINT w, h, dd;
         c = mad_list_push(l, MC_COPY_T2B);
         if (!c) return;
-        mad_subresource_plane(s, src->SubresourceIndex, &c->u.bt.level, &c->u.bt.slice, &c->u.bt.plane);
+        mad_subresource_plane(s, ssub, &c->u.bt.level, &c->u.bt.slice, &c->u.bt.plane);
         mad_mip_dims(s, c->u.bt.level, &w, &h, &dd);
         mad_format_info(s->desc.Format, &bytes, &block);
         c->u.bt.tex = s; c->u.bt.buf = d; c->u.bt.off = f->Offset;
@@ -20693,8 +20918,8 @@ static void STDMETHODCALLTYPE list_CopyTextureRegion(ID3D12GraphicsCommandList *
         UINT w, h, dd;
         c = mad_list_push(l, MC_COPY_T2T);
         if (!c) return;
-        mad_subresource_plane(d, dst->SubresourceIndex, &c->u.tt.dlevel, &c->u.tt.dslice, &c->u.tt.dplane);
-        mad_subresource_plane(s, src->SubresourceIndex, &c->u.tt.slevel, &c->u.tt.sslice, &c->u.tt.splane);
+        mad_subresource_plane(d, dsub, &c->u.tt.dlevel, &c->u.tt.dslice, &c->u.tt.dplane);
+        mad_subresource_plane(s, ssub, &c->u.tt.slevel, &c->u.tt.sslice, &c->u.tt.splane);
         mad_mip_dims(s, c->u.tt.slevel, &w, &h, &dd);
         c->u.tt.dst = d; c->u.tt.src = s;
         c->u.tt.dx = x; c->u.tt.dy = y; c->u.tt.dz = z;
@@ -20742,7 +20967,7 @@ static void STDMETHODCALLTYPE list_CopyResource(ID3D12GraphicsCommandList *This,
     if (d->texture && s->texture) {
         UINT mips = s->desc.MipLevels ? s->desc.MipLevels : 1;
         UINT layers = (s->desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D) ? 1 : (s->desc.DepthOrArraySize ? s->desc.DepthOrArraySize : 1);
-        UINT sub, n = mips * layers;
+        UINT sub, n = mips * layers * (s->chroma && d->chroma ? 2 : 1);
         D3D12_TEXTURE_COPY_LOCATION a, b;
         memset(&a, 0, sizeof a); memset(&b, 0, sizeof b);
         a.pResource = dst; a.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;

@@ -122,7 +122,7 @@ licenses name packages, the packages name apps, and Steam's product-info
 service (PICS) describes each app. Only playable types (games, demos,
 applications) with a Windows depot are kept. The list is cached in
 Application Support (`steam-library.json`, with a hash of the account name it belongs
-to; removed at sign-out) and refreshed when it is older than six hours. Steam's
+to; removed at sign-out) and read again at every app launch and when the app returns after five minutes. Steam's
 own playtime record for the account comes from `Player.GetOwnedGames` over the
 same connection (`steam-playtime.json`).
 

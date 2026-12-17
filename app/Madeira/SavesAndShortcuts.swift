@@ -35,10 +35,19 @@ final class ShortcutRouter: ObservableObject {
         return c.string ?? "madeira://play"
     }
 
+    /// A Steam game (App ID) waiting for the library: `madeira://play?steam=<appid>`.
+    @Published var pendingSteamApp: Int?
+
     func handle(_ url: URL) {
-        guard url.scheme?.lowercased() == "madeira", url.host?.lowercased() == "play",
-              let exe = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "exe" })?.value, !exe.isEmpty else { return }
+        guard url.scheme?.lowercased() == "madeira", url.host?.lowercased() == "play" else { return }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        if let text = items?.first(where: { $0.name == "steam" })?.value, let app = Int(text),
+           app > 0, app <= Int(UInt32.max) {
+            LogStore.shared.log("[shortcut] asked to start Steam app \(app)")
+            pendingSteamApp = app
+            return
+        }
+        guard let exe = items?.first(where: { $0.name == "exe" })?.value, !exe.isEmpty else { return }
         LogStore.shared.log("[shortcut] asked to start \(exe)")
         pendingExe = exe
     }

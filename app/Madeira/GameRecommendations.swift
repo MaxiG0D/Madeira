@@ -1494,6 +1494,8 @@ extension GameRecommendations {
                    programs: ["sekiro.exe"], steamPrograms: [], list: sekiroShadowsDieTwice),
         SteamTitle(appIDs: [413150], folders: ["stardew valley"],
                    programs: ["stardew valley.exe"], steamPrograms: [], list: stardewValley),
+        SteamTitle(appIDs: [4344930], folders: ["pizzapocalypse 2 demo"],
+                   programs: ["pizzapocalypsesoh-win64-shipping.exe"], steamPrograms: ["pizzapocalypsesoh.exe"], list: pizzapocalypseDemo),
         SteamTitle(appIDs: [2400160], folders: ["glyphica"],
                    programs: ["neosphere.exe"], steamPrograms: [], list: glyphicaTypingSurvival),
         SteamTitle(appIDs: [3483510], folders: ["the adventures of elliot the millennium tales"],
@@ -2380,6 +2382,64 @@ extension GameRecommendations {
         env.MADEIRA_CTX_CPU_AREA = 2
         env.MADEIRA_WAIT_CHILDREN = 1
         env.MADEIRA_JIT_DUMP = 0
+        """)
+
+    /// Pizzapocalypse: A Slice of Hope Demo (Steam App ID 4344930, Unreal Engine 5). On an iPad (2026-12-16) its pool came
+    /// out at 592 MB and filled while the game loaded (the exe alone is 160 MB): mmdevapi.dll then failed to load with
+    /// c0000017 and the main thread crashed. pool-split takes the free run above the main thread's stack, and the pure-x64
+    /// images run in place instead of from a pool copy.
+    /// Version 2 (2026-12-16, iPad Pro M5 11:57 log): gameplay was 98% GPU-bound (30-39 fps, ~3.9 GB/frame of attachment
+    /// loads/stores, 1.96 GB/frame across split command lists, 146 serialized encoders/frame, and 51.7 s of synchronous
+    /// first-draw PSO stalls that tripped the iOS CPU power clamp). Carry open passes across lists, skip loads/stores around
+    /// whole discards, switch to barrier-driven encoder fences (with read-to-read barriers exempted), turn off probes and
+    /// census/OutputDebugString overhead, build PSOs asynchronously with packed shader cache, share rings, and turn off VectorTSO.
+    /// Version 3 (2026-12-16, 12:47 log): remove pso-warm and pso-archive; warming all 8,014 UE5 PSOs (mostly unused, avg
+    /// 86 ms each) and inline archive adds (avg 47 ms each) burned 239 J in 48 s and tripped the iOS CPU power clamp, while
+    /// pso-async = 1 + Metal's own cache (0.19 ms hit) already eliminated first-draw stalls.
+    /// Version 4 (2026-12-16, 12:56/12:59 logs): fix start-screen and in-game rendering glitches by removing fence-chain = 6
+    /// + f6-rar = 1 (which kept compute encoders open across ResourceBarriers without memory barriers), rp-discard = 1
+    /// (which skipped loads into unwritten TBDR tiles), pso-async = 1 (which skipped 24k-67k draws including early setup
+    /// draws), no-op indirect-fast = 1, and precautionary FEX_VECTORTSOENABLED = 0. Keep rp-carry, ring-share,
+    /// d3d12-shader-pack, quiet-log, and ind-probe = 0.
+    /// Version 5 (2026-12-16, 13:11 log & screen recording): fix vertical vertex-stretched spikes on the thrown pizza/cheese
+    /// mesh (32,403 off-16B typed views surging 9x on throw + R32G32B32 float3 views) via typed-view-align = 16,
+    /// typed-view-shadow = 1, and typed-view-rgb32 = 1. Also eliminate FPS drops from iOS's ~2.3 W CLPC power clamp
+    /// (P=0.00 GHz / 28 fps after UE5 workers burned ~7 W on P-cores) via env.MADEIRA_THREAD_QOS (steering UE5 worker,
+    /// loading, and Electra pools onto efficiency cores while keeping GameThread/RenderThread 0/RHIThread/
+    /// RHISubmissionThread/audio on P-cores), env.MADEIRA_ECO_NATIVE = 1, and env.MADEIRA_POWER_GOV_MW = 2200.
+    /// Version 6 (2026-12-16, 15:39 log): typed-view-align = 16 + typed-view-shadow = 1 fixed the thrown-pizza vertical
+    /// spikes (44,211 off-16B views shadowed); typed-view-rgb32 = 1 recorded 0 R32G32B32 views and is removed.
+    /// MADEIRA_THREAD_QOS + MADEIRA_ECO_NATIVE eliminated CLPC clamping over 3 min / 400+ J (58.7 fps avg / 59.8 median
+    /// at 2.85 W with ECO off), while MADEIRA_POWER_GOV_MW = 2200 kept ECO on 73% of gameplay (51.3 fps, 6.79 ms ECL).
+    /// Raise env.MADEIRA_POWER_GOV_MW = 2600 with env.MADEIRA_POWER_GOV_BAND_MJ = 2500 to keep gameplay near 60 fps on
+    /// P-cores while still guarding long sessions.
+    /// Version 7 (2026-12-17, A/B suite: 09:14 QoS, 09:24 f6+f6-compute-open=0, 09:43 f5, 10:45 -dx11): moving
+    /// RenderThread 0 and RHIThread to utility QoS and GameThread/RHISubmissionThread to user-initiated cut D3D12 ECO-OFF
+    /// CPU power from 3.62 -> 3.20 W (54.2 -> 55.2 fps); neither fence-chain = 6 + f6-compute-open = 0 (54.6 fps) nor
+    /// fence-chain = 5 (54.3 fps) reduced heavy desert GPU time. Passing -dx11 via env.MADEIRA_CHILD_ARGS switches UE5 to
+    /// DXMT/SM5, cutting Metal passes/frame by ~45% (85 vs ~154) and holding 59.27 fps avg / 59.60 median / 59.30 p10
+    /// across 161 s at 2.80 W with 0 CLPC clamps over 622 J, 0 skipped presents, MetalFX 2.0x & HDR active, and clean
+    /// visuals; D3D12 settings stay as a tested fallback.
+    static let pizzapocalypseDemo = GameRecommendation(
+        id: "pizzapocalypse-demo", title: "Pizzapocalypse: A Slice of Hope Demo", version: 7,
+        config: """
+        # Madeira's recommended settings for Pizzapocalypse: A Slice of Hope Demo.
+        # Reset to Recommended, at the bottom of the game's settings, brings them back.
+        pool-split = 1
+        rp-carry = 1
+        ind-probe = 0
+        quiet-log = 1
+        d3d12-shader-pack = 1
+        ring-share = 1
+        typed-view-align = 16
+        typed-view-shadow = 1
+        env.MADEIRA_X64_IMAGE_NOCOPY = 1
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_ECO_NATIVE = 1
+        env.MADEIRA_POWER_GOV_MW = 2600
+        env.MADEIRA_POWER_GOV_BAND_MJ = 2500
+        env.MADEIRA_THREAD_QOS = Background Worker*=utility;Foreground Worker*=utility;BackgroundThreadPool*=utility;PSOPrecompilePool*=utility;IOThreadPool*=utility;UnknownThreadPool*=utility;Electra*=utility;FAsyncLoadingThread=utility;SlateLoadingThread*=utility;RenderThread 0=utility;RHIThread=utility;GameThread=user-initiated;RHISubmissionThread=user-initiated
+        env.MADEIRA_CHILD_ARGS = PizzapocalypseSOH-Win64-Shipping.exe -dx11
         """)
 
     /// Glyphica: Typing Survival (Steam App ID 2400160). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD

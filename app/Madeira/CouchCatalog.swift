@@ -83,6 +83,8 @@ final class CouchCatalog: ObservableObject {
     /// The games played most recently, installed ones only.
     @Published private(set) var recent: [CouchTitle] = []
     @Published private(set) var transfers: [String: CouchTransfer] = [:]
+    /// A store's list is being read (at launch, on return to the app or by the Refresh button).
+    @Published private(set) var refreshing = false
 
     private var bag: Set<AnyCancellable> = []
     private var started = false
@@ -104,7 +106,37 @@ final class CouchCatalog: ObservableObject {
             .throttle(for: .milliseconds(400), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] in self?.rebuild() }
             .store(in: &bag)
+        Publishers.CombineLatest4(SteamOwnedLibrary.shared.$refreshing, EpicLibrary.shared.$refreshing,
+                                  GOGLibrary.shared.$refreshing, ItchLibrary.shared.$refreshing)
+            .combineLatest(EALibrary.shared.$refreshing)
+            .map { $0.0 || $0.1 || $0.2 || $0.3 || $1 }
+            .removeDuplicates()
+            .sink { [weak self] in self?.refreshing = $0 }
+            .store(in: &bag)
         rebuild()
+    }
+
+    /// The Refresh button: reads every signed-in store's list and the installed games again now,
+    /// however recent the last read, and shows a store's message when it refused.
+    func refreshAll() {
+        guard !refreshing else { return }
+        let before = titles.count
+        LogStore.shared.log("[couch] refresh by hand")
+        SteamOwnedLibrary.shared.error = nil; EpicLibrary.shared.error = nil; GOGLibrary.shared.error = nil
+        ItchLibrary.shared.error = nil; EALibrary.shared.error = nil
+        SteamGamesModel.shared.refresh()
+        Task {
+            async let steam: Void = SteamOwnedLibrary.shared.refreshLibrary(interactive: true)
+            async let epic: Void = EpicLibrary.shared.refreshLibrary(interactive: true)
+            async let gog: Void = GOGLibrary.shared.refreshLibrary(interactive: true)
+            async let itch: Void = ItchLibrary.shared.refreshLibrary(interactive: true)
+            async let ea: Void = EALibrary.shared.refreshLibrary(interactive: true)
+            _ = await (steam, epic, gog, itch, ea)
+            rebuild()
+            LogStore.shared.log("[couch] refresh done titles=\(titles.count) before=\(before)")
+            if let problem = SteamOwnedLibrary.shared.error ?? EpicLibrary.shared.error ?? GOGLibrary.shared.error
+                ?? ItchLibrary.shared.error ?? EALibrary.shared.error { LibraryModel.shared.error = problem }
+        }
     }
 
     func rebuild() {

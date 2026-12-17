@@ -372,7 +372,8 @@ final class SteamOwnedLibrary: ObservableObject {
     // MARK: Lifecycle
 
     /// Called when the library shows the Steam section. Reads the cached list
-    /// and refreshes it when it is older than six hours; once per app run.
+    /// and reads it from Steam again, so a game claimed elsewhere shows after a
+    /// restart; once per app run. The minute only spares quick restarts.
     func start() {
         guard Self.enabled, !started else { return }
         started = true
@@ -387,8 +388,8 @@ final class SteamOwnedLibrary: ObservableObject {
     }
 
     private func refreshIfStale() {
-        if Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600 {
-            refreshAfterForeground()
+        if Date().timeIntervalSince(libraryUpdated ?? .distantPast) > 60 {
+            refreshAfterForeground(olderThan: 60)
         } else {
             Task { await refreshPlaytime() }   // playtime changes more often than the library
         }
@@ -397,10 +398,10 @@ final class SteamOwnedLibrary: ObservableObject {
     /// An offline first load stays eligible when the app returns to the foreground.
     /// Reserve the attempt before scheduling it, so repeated activation callbacks
     /// cannot queue more requests while the first task is waiting to run.
-    func refreshAfterForeground() {
+    func refreshAfterForeground(olderThan age: TimeInterval = 300) {
         guard Self.enabled, signedIn, !refreshing, !inSession else { return }
         let now = Date()
-        guard now.timeIntervalSince(libraryUpdated ?? .distantPast) > 6 * 3600,
+        guard now.timeIntervalSince(libraryUpdated ?? .distantPast) > age,
               now.timeIntervalSince(lastLibraryRefreshAttempt ?? .distantPast) >= 60 else { return }
         lastLibraryRefreshAttempt = now
         Task { await refreshLibrary(interactive: false) }
@@ -1174,6 +1175,12 @@ final class SteamOwnedLibrary: ObservableObject {
     /// Returns when the account is free; the connection stays closed until
     /// `dockEnded()` and the end of the session.
     func prepareDock() async {
+        // While the app's connection is still allowed: a stale playing session
+        // of this account (an earlier game session iOS ended) would make Steam
+        // refuse the launch with "playing in another session" (Dock error 35).
+        if gate.open, signedIn, SteamSignIn.flag("MADEIRA_STEAM_KICK_PLAYING_SESSION", default: true) {
+            _ = await session.freePlayingSession()
+        }
         let running = active?.task
         sessionChanged(active: true)
         await running?.value
