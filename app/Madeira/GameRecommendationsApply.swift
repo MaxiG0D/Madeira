@@ -97,8 +97,8 @@ extension GameRecommendations {
         if rec.id == standard.id {
             return (desktop ? "Playbox recommends its standard settings for the Desktop: "
                             : "Playbox has no list for this game yet, so it recommends its standard settings: ")
-                + "\(lines) config line\(lines == 1 ? "" : "s") (the emulator's code-patch report off, without which many games "
-                + "close at start). Resetting replaces "
+                + "\(lines) config line\(lines == 1 ? "" : "s") (code-patch report off, runtime helper threads and "
+                + "engine/Steam background workers on efficiency cores). Resetting replaces "
                 + (desktop ? "the Desktop's" : "this game's") + " config with them."
         }
         let summary = rec.switchSummary

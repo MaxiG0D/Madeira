@@ -1097,13 +1097,22 @@ enum GameRecommendations {
     /// MADEIRA_FREE_DELAY_MS keeps a released block's addresses taken, so an allocator
     /// that reserves, releases and reserves again inside the same range never gets it
     /// back: Madeira Dock spun on "Loading Steam" before Thumper. The game lists that
-    /// were tested with those defaults keep them. No switches.
+    /// were tested with those defaults keep them.
+    /// Version 4 (2026-12-17): enables env.MADEIRA_ECO_NATIVE = 1 (pool-warmer and
+    /// wine-stale-heal on E-cores) and a universal background worker-pool
+    /// env.MADEIRA_THREAD_QOS list (28 rules / 624 bytes, within thread_ios.c's
+    /// 32-rule / 1024-byte cap) covering UE4, UE5, Unity background loaders/workers
+    /// (explicitly excluding Unity frame-sync Job.Worker* and GfxDeviceWorker), and
+    /// Steam/networking helpers while leaving all game main/render/RHI/DXMT/audio
+    /// threads untouched on P-cores. No switches.
     static let standard = GameRecommendation(
-        id: "standard", title: "games without a list of their own", version: 3,
+        id: "standard", title: "games without a list of their own", version: 4,
         config: """
         # Madeira's recommended settings for a game without a list of its own.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
         env.MADEIRA_EC_HOOK_TRACE = 0
+        env.MADEIRA_ECO_NATIVE = 1
+        env.MADEIRA_THREAD_QOS = PoolThread*=utility;TaskGraphThread*=utility;Background Worker*=utility;Foreground Worker*=utility;BackgroundThreadPool*=utility;PSOPrecompilePool*=utility;IOThreadPool*=utility;UnknownThreadPool*=utility;Electra*=utility;FAsync*=utility;SlateLoadingThread*=utility;FMediaTicker=utility;HttpManagerThread=utility;OnlineAsyncTaskThread*=utility;SocketThread=utility;RTHeartBeat*=utility;Background Job.Worker*=utility;Loading.*=utility;BatchDeleteObjects=utility;Enlighten*=utility;CJobMgr*=utility;CHTTP*=utility;CSteam*=utility;CAppInfo*=utility;CFileWriter*=utility;CNet*=utility;COffline*=utility;IPC:CSteamEngine=utility
         """)
 
     /// The Rockstar Games Launcher outside Steam (Launcher.exe in its own folder;

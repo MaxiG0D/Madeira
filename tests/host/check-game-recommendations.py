@@ -202,7 +202,7 @@ for ident, p in presets.items():
             named = named.replace('socialclubhelper.exe', '')
         assert 'socialclub' not in named and 'MADEIRA_DLL_LOCAL' not in line, (ident, line)
 for ident in ('fallout-new-vegas', 'fallout-3'):
-    assert presets[ident]['tested'] == presets['standard']['tested'] and presets[ident]['switches'] == 'olderNvidia: true', presets[ident]
+    assert presets[ident]['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and presets[ident]['switches'] == 'olderNvidia: true', presets[ident]
 print('PASS: seventy-seven lists (twenty-six plus 51 merged Steam titles), two comment lines each, every game list but Dark Souls ends with the four fork defaults and the standard, Fallout and Black Ops II ones have none, no key twice, '
       'every non-env key in the settings catalog, no Social Club DLL lines, no variant DLL switches')
 
@@ -278,10 +278,27 @@ assert rdr2_other['tested'] == [line for line in rdr2 if line not in dock_only] 
     rdr2_other['lines']
 assert rdr2_other['version'] == 1 and rdr2_other['switches'] == presets['rdr2-steam']['switches'], rdr2_other
 assert 'env.MADEIRA_EC_HOOK_TRACE = 0' in presets['gta5e-other']['lines']
-# Every other game and the Desktop (owner's decisions, 2026-10-12): the ec-hook reporter off and,
-# since version 3, nothing else (version 2 had the fork defaults); no switches.
+# Every other game and the Desktop (owner's decisions, 2026-10-12): the ec-hook reporter off,
+# and since version 4 (2026-12-17) MADEIRA_ECO_NATIVE = 1 plus universal background worker-pool QoS defaults; no switches.
 standard = presets['standard']
-assert standard['tested'] == ['env.MADEIRA_EC_HOOK_TRACE = 0'] and standard['switches'] == '' and standard['version'] == 3, standard
+assert standard['version'] == 4 and standard['switches'] == '', standard
+assert len(standard['tested']) == 3 \
+    and standard['tested'][0] == 'env.MADEIRA_EC_HOOK_TRACE = 0' \
+    and standard['tested'][1] == 'env.MADEIRA_ECO_NATIVE = 1' \
+    and standard['tested'][2].startswith('env.MADEIRA_THREAD_QOS = '), standard['tested']
+std_qos = standard['tested'][2].partition(' = ')[2]
+std_rules = std_qos.split(';')
+assert len(std_rules) <= 32 and len(std_qos.encode('utf-8')) < 1024, (len(std_rules), len(std_qos.encode('utf-8')))
+std_pats = []
+for rule in std_rules:
+    pat, sep, cls = rule.partition('=')
+    assert sep == '=' and pat and len(pat.encode('utf-8')) < 64, rule
+    assert cls in {'utility', 'background', 'default', 'user-initiated', 'initiated', 'user-interactive', 'interactive'}, rule
+    std_pats.append(pat)
+for must_have in ('PoolThread*', 'Background Worker*', 'Background Job.Worker*', 'CJobMgr*'):
+    assert must_have in std_pats, (must_have, std_pats)
+for must_not_have in ('GameThread', 'RenderThread', 'RenderThread 0', 'RenderThread*', 'RHIThread', 'Job.Worker*', 'GfxDeviceWorker', 'GfxDeviceWorker*', 'dxmt*', 'dxmt-encode-thr'):
+    assert must_not_have not in std_pats, (must_not_have, std_pats)
 # Black Ops II (owner's test, 2026-10-27): the standard list it ran with, plus a 150 ms audio
 # lead, which cleared Zombies' crackle. No switches.
 bo2 = presets['black-ops-2']
@@ -837,9 +854,9 @@ check(R.recommendation(windowsPath: #"C:\Games\Foo\foo.exe"#, steamAppID: nil)?.
 check(R.recommendation(windowsPath: "", steamAppID: nil) == nil && R.recommendation(windowsPath: "C:\\", steamAppID: nil) == nil,
       "a path that names nothing has none")
 let standardLines = GameProfile.parse(R.standard.config).count
-check(standardLines == 1 && R.note(R.standard).contains("standard settings: 1 config line (")
+check(standardLines == 3 && R.note(R.standard).contains("standard settings: 3 config lines (")
       && R.question(R.standard).contains("standard settings"), R.note(R.standard))
-check(R.note(R.standard, desktop: true).hasPrefix("Playbox recommends its standard settings for the Desktop: 1 config line (")
+check(R.note(R.standard, desktop: true).hasPrefix("Playbox recommends its standard settings for the Desktop: 3 config lines (")
       && R.question(R.standard, desktop: true).contains("the Desktop's config"), R.note(R.standard, desktop: true))
 
 // First sight, the player's changes, newer lists and Reset to Recommended.
