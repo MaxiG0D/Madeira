@@ -2042,6 +2042,14 @@ struct mad_list {
     struct mad_list *snap_next;
 };
 
+static inline struct mad_cmd *mad_list_push_raw(struct mad_list *l, enum mad_ck kind) {
+    struct mad_cmd *c;
+    if (l->closed) return NULL;
+    if (l->ncmds >= l->ccap && !mad_grow((void **)&l->cmds, &l->ccap, l->ncmds + 1, sizeof *l->cmds)) return NULL;
+    c = &l->cmds[l->ncmds++];
+    c->kind = kind;
+    return c;
+}
 static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
     struct mad_cmd *c;
     if (l->closed) return NULL;
@@ -2054,7 +2062,7 @@ static struct mad_cmd *mad_list_push(struct mad_list *l, enum mad_ck kind) {
 static void mad_list_note_used(struct mad_list *l, struct mad_resource *r) {
     unsigned i, from = l->nused > 64 ? l->nused - 64 : 0;
     if (!r) return;
-    for (i = from; i < l->nused; i++) if (l->used[i] == r) return;
+    for (i = l->nused; i > from; i--) if (l->used[i - 1] == r) return;
     if (mad_grow((void **)&l->used, &l->ucap, l->nused + 1, sizeof *l->used)) l->used[l->nused++] = r;
 }
 
@@ -2361,6 +2369,7 @@ struct mad_vis_batch {
     UINT64 evseq;   /* ml1092: End and Resolve events keep their program order */
     struct mad_vis_query *q; unsigned nq, qcap;
     struct mad_vis_resolve *r; unsigned nr, rcap;
+    unsigned *end_ord, nend, end_cap; int end_ord_oom;
 };
 static struct mad_vis_batch *mad_vis_get(struct mad_exec *e);
 static obj_handle_t mad_vis_chunk(struct mad_exec *e, struct mad_vis_batch *v, UINT64 slot, void **cpu_out);
@@ -14612,13 +14621,19 @@ static void STDMETHODCALLTYPE list_BeginQuery(ID3D12GraphicsCommandList *This, I
         D3D12_QUERY_TYPE type, UINT index) {
     struct mad_cmd *c;
     if (!heap || !mad_query_is_occlusion(type)) return;   /* ml1088: only occlusion is counted; the rest resolve to zero */
-    if ((c = mad_list_push((struct mad_list *)This, MC_QUERY_BEGIN))) { c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index; }
+    if ((c = mad_list_push_raw((struct mad_list *)This, MC_QUERY_BEGIN))) {
+        c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index;
+        c->u.query.count = 0; c->u.query.dst = NULL; c->u.query.off = 0;
+    }
 }
 static void STDMETHODCALLTYPE list_EndQuery(ID3D12GraphicsCommandList *This, ID3D12QueryHeap *heap,
         D3D12_QUERY_TYPE type, UINT index) {
     struct mad_cmd *c;
     if (!heap || !mad_query_is_occlusion(type)) return;
-    if ((c = mad_list_push((struct mad_list *)This, MC_QUERY_END))) { c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index; }
+    if ((c = mad_list_push_raw((struct mad_list *)This, MC_QUERY_END))) {
+        c->u.query.heap = (struct mad_queryheap *)heap; c->u.query.type = type; c->u.query.index = index;
+        c->u.query.count = 0; c->u.query.dst = NULL; c->u.query.off = 0;
+    }
 }
 static void STDMETHODCALLTYPE list_ResolveQueryData(ID3D12GraphicsCommandList *This, ID3D12QueryHeap *heap,
         D3D12_QUERY_TYPE type, UINT start, UINT count, ID3D12Resource *dst, UINT64 offset) {
@@ -14695,6 +14710,12 @@ static void exec_query_end(struct mad_exec *e, const struct mad_cmd *c) {
         if (rec->heap == c->u.query.heap && rec->index == c->u.query.index && rec->e == ~(UINT64)0) {
             rec->e = mad_vis_read_off(e, v);
             rec->end_seq = ++v->evseq;   /* ml1092 */
+            if (!v->end_ord_oom) {
+                if (mad_grow((void **)&v->end_ord, &v->end_cap, v->nend + 1, sizeof *v->end_ord))
+                    v->end_ord[v->nend++] = k - 1;
+                else
+                    v->end_ord_oom = 1;
+            }
             if (v->active) v->active--;
             return;
         }
@@ -14727,7 +14748,9 @@ static void mad_vis_flush(struct mad_queue *q, obj_handle_t cb) {
     (void)v;
 }
 static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
-    unsigned k, j;
+    unsigned k, j, ei = 0;
+    struct mad_queryheap *locked_heap = NULL;
+    LONG nonzero = 0;
     static unsigned said_nocpu;
     MTLCommandBuffer_waitUntilCompleted(v->cb);
     /* ml1092: a query's value is PUBLISHED at its End, in program order with
@@ -14739,32 +14762,54 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
         struct mad_vis_query *rq_ = (rec_); UINT64 sum_ = 0, s_, end_ = rq_->e == ~(UINT64)0 ? v->next : rq_->e; \
         for (s_ = rq_->b; s_ < end_; s_++) { unsigned ix_ = (unsigned)(s_ / MAD_VIS_SLOTS); \
             if (ix_ < v->nchunks) sum_ += ((const UINT64 *)v->chunks[ix_].cpu)[s_ % MAD_VIS_SLOTS]; } \
-        if (rq_->index < rq_->heap->desc.Count) { EnterCriticalSection(&rq_->heap->lock); rq_->heap->results[rq_->index] = sum_; LeaveCriticalSection(&rq_->heap->lock); } \
-        if (sum_) InterlockedIncrement(&g_vis_nonzero); rq_->applied = 1; } while (0)
+        if (rq_->index < rq_->heap->desc.Count) { \
+            if (locked_heap != rq_->heap) { \
+                if (locked_heap) LeaveCriticalSection(&locked_heap->lock); \
+                locked_heap = rq_->heap; EnterCriticalSection(&locked_heap->lock); \
+            } \
+            rq_->heap->results[rq_->index] = sum_; \
+        } \
+        if (sum_) nonzero++; \
+        rq_->applied = 1; } while (0)
     for (k = 0; k < v->nr; k++) {
         struct mad_vis_resolve *r = &v->r[k];
-        for (j = 0; j < v->nq; j++)
-            if (!v->q[j].applied && v->q[j].end_seq < r->seq) MAD_VIS_APPLY(&v->q[j]);
+        if (!v->end_ord_oom) {
+            while (ei < v->nend && v->q[v->end_ord[ei]].end_seq < r->seq) {
+                struct mad_vis_query *q = &v->q[v->end_ord[ei++]];
+                if (!q->applied) MAD_VIS_APPLY(q);
+            }
+        } else {
+            for (j = 0; j < v->nq; j++)
+                if (!v->q[j].applied && v->q[j].end_seq < r->seq) MAD_VIS_APPLY(&v->q[j]);
+        }
         if (r->dst->cpu && r->off + (UINT64)r->count * 8 <= r->dst->size && r->start + r->count <= r->heap->desc.Count) {
             UINT64 *out = (UINT64 *)((char *)r->dst->cpu + r->off);
-            EnterCriticalSection(&r->heap->lock);
+            if (locked_heap != r->heap) {
+                if (locked_heap) LeaveCriticalSection(&locked_heap->lock);
+                locked_heap = r->heap; EnterCriticalSection(&locked_heap->lock);
+            }
             for (j = 0; j < r->count; j++) {
                 UINT64 val = r->heap->results[r->start + j];
                 if (g_occlusion_visible > 0) val = (r->type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) ? 1u : (1u << 20);   /* ml1103 */
                 out[j] = (r->type == D3D12_QUERY_TYPE_BINARY_OCCLUSION) ? (val ? 1u : 0u) : val;
             }
-            LeaveCriticalSection(&r->heap->lock);
             InterlockedExchangeAdd(&g_vis_resolved, (LONG)r->count);
-        } else if (said_nocpu++ < 4)
+        } else if (said_nocpu++ < 4) {
+            if (locked_heap) { LeaveCriticalSection(&locked_heap->lock); locked_heap = NULL; }
             d3d12_log("[madeira-d3d12] ml1088 ResolveQueryData into a buffer the CPU cannot write (%s, %u queries from %u); not delivered\n",
                       r->dst->cpu ? "range" : "GPU-only", r->count, r->start);
-        qheap_Release((ID3D12QueryHeap *)r->heap);
-        ID3D12Resource_Release((ID3D12Resource *)r->dst);
+        }
     }
     for (k = 0; k < v->nq; k++) {   /* ml1092: ended after the last resolve, or never ended */
         if (!v->q[k].applied) MAD_VIS_APPLY(&v->q[k]);
-        qheap_Release((ID3D12QueryHeap *)v->q[k].heap);
     }
+    if (locked_heap) { LeaveCriticalSection(&locked_heap->lock); locked_heap = NULL; }
+    if (nonzero) InterlockedExchangeAdd(&g_vis_nonzero, nonzero);
+    for (k = 0; k < v->nr; k++) {
+        qheap_Release((ID3D12QueryHeap *)v->r[k].heap);
+        ID3D12Resource_Release((ID3D12Resource *)v->r[k].dst);
+    }
+    for (k = 0; k < v->nq; k++) qheap_Release((ID3D12QueryHeap *)v->q[k].heap);
 #undef MAD_VIS_APPLY
     EnterCriticalSection(&d->ring_lock);
     for (k = 0; k < v->nchunks; k++) {
@@ -14774,7 +14819,7 @@ static void mad_vis_complete(struct mad_device *d, struct mad_vis_batch *v) {
     }
     LeaveCriticalSection(&d->ring_lock);
     NSObject_release(v->cb);
-    free(v->chunks); free(v->q); free(v->r); free(v);
+    free(v->end_ord); free(v->chunks); free(v->q); free(v->r); free(v);
 }
 /* At retire: every batch committed up to and including this one has completed
  * (one Metal queue, in order), so deliver all of them, in order. */
@@ -20542,7 +20587,7 @@ static void mad_record_root(struct mad_list *l, UINT index, UINT64 value, int re
         if (!said++) d3d12_log("[madeira-d3d12] root parameter index %u is beyond this build's limit\n", index);
         return;
     }
-    c = mad_list_push(l, MC_ROOT);
+    c = mad_list_push_raw(l, MC_ROOT);
     if (!c) return;
     c->u.root.index = index; c->u.root.value = value;
     if (!resolve && g_scbv_on > 0) l->rec_tab[0][index] = value;   /* madeira-bcd static-cbv: a table */
@@ -20630,7 +20675,7 @@ static void STDMETHODCALLTYPE list_IASetVertexBuffers(ID3D12GraphicsCommandList 
     struct mad_list *l = (struct mad_list *)This;
     UINT i;
     for (i = 0; i < n; i++) {
-        struct mad_cmd *c = mad_list_push(l, MC_VB);
+        struct mad_cmd *c = mad_list_push_raw(l, MC_VB);
         UINT64 off = 0;
         if (!c) return;
         c->u.vb.slot = start + i;
@@ -20638,6 +20683,10 @@ static void STDMETHODCALLTYPE list_IASetVertexBuffers(ID3D12GraphicsCommandList 
             c->u.vb.res = mad_resolve_address(l->device, views[i].BufferLocation, &off);
             c->u.vb.off = off;
             c->u.vb.stride = views[i].StrideInBytes;
+        } else {
+            c->u.vb.res = NULL;
+            c->u.vb.off = 0;
+            c->u.vb.stride = 0;
         }
     }
 }
@@ -20645,7 +20694,7 @@ static void STDMETHODCALLTYPE list_DrawInstanced(ID3D12GraphicsCommandList *This
         UINT vcount, UINT icount, UINT vstart, UINT istart) {
     struct mad_cmd *c;
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 0);   /* madeira-bcd static-cbv */
-    c = mad_list_push((struct mad_list *)This, MC_DRAW);
+    c = mad_list_push_raw((struct mad_list *)This, MC_DRAW);
     if (!c) return;
     c->u.draw.vcount = vcount; c->u.draw.icount = icount; c->u.draw.vstart = vstart; c->u.draw.istart = istart;
 }
@@ -20653,7 +20702,7 @@ static void STDMETHODCALLTYPE list_DrawIndexedInstanced(ID3D12GraphicsCommandLis
         UINT icount, UINT inst, UINT start, INT base, UINT istart) {
     struct mad_cmd *c;
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 0);   /* madeira-bcd static-cbv */
-    c = mad_list_push((struct mad_list *)This, MC_DRAW_INDEXED);
+    c = mad_list_push_raw((struct mad_list *)This, MC_DRAW_INDEXED);
     if (!c) return;
     c->u.drawi.icount = icount; c->u.drawi.inst = inst; c->u.drawi.start = start;
     c->u.drawi.base = base; c->u.drawi.istart = istart;
@@ -20661,7 +20710,7 @@ static void STDMETHODCALLTYPE list_DrawIndexedInstanced(ID3D12GraphicsCommandLis
 static void STDMETHODCALLTYPE list_Dispatch(ID3D12GraphicsCommandList *This, UINT x, UINT y, UINT z) {
     struct mad_cmd *c;
     if (g_scbv_on > 0) mad_scbv_latch((struct mad_list *)This, 1);   /* madeira-bcd static-cbv */
-    c = mad_list_push((struct mad_list *)This, MC_DISPATCH);
+    c = mad_list_push_raw((struct mad_list *)This, MC_DISPATCH);
     if (c) { c->u.dispatch.x = x; c->u.dispatch.y = y; c->u.dispatch.z = z; }
 }
 static void STDMETHODCALLTYPE list_ResourceBarrier(ID3D12GraphicsCommandList *This, UINT n, const D3D12_RESOURCE_BARRIER *b) {
