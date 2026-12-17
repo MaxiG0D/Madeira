@@ -454,11 +454,11 @@ assert not any(line.startswith('mip0-full') for ident, p in presets.items() if p
 # GTA IV, version 3: AVX pinned off (a community list for the same launcher chain).
 assert presets['gta4-steam']['version'] == 3 and presets['gta4-steam']['switches'] == \
     'avx: false, fastSync: true, semaphoreFastPath: true, display: "fit"', presets['gta4-steam']
-# The merged lists: version 1 (Arkham City 2, Pizzapocalypse demo 6, with what the owner's tests found), none of the community
+# The merged lists: version 1 (Arkham City 2, Pizzapocalypse demo 7, with what the owner's tests found), none of the community
 # variant or app-side switches, and no MADEIRA_SPAWN_SWAP (its engine code is not in this tree).
 for ident in MERGED:
     p = presets[ident]
-    assert p['version'] == {'batman-arkham-city-goty': 2, 'pizzapocalypse-demo': 6}.get(ident, 1), ident
+    assert p['version'] == {'batman-arkham-city-goty': 2, 'pizzapocalypse-demo': 7}.get(ident, 1), ident
     assert not any(line.startswith(('env.MADEIRA_WINTYPES', 'env.MADEIRA_OPTIN_DLLS', 'env.MADEIRA_D3D8 ',
                                     'env.MADEIRA_STEAM_IDENTITY', 'env.MADEIRA_MFC_DOCK', 'pool-split-retry'))
                    for line in p['lines']), (ident, p['lines'])

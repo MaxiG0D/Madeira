@@ -2413,8 +2413,15 @@ extension GameRecommendations {
     /// at 2.85 W with ECO off), while MADEIRA_POWER_GOV_MW = 2200 kept ECO on 73% of gameplay (51.3 fps, 6.79 ms ECL).
     /// Raise env.MADEIRA_POWER_GOV_MW = 2600 with env.MADEIRA_POWER_GOV_BAND_MJ = 2500 to keep gameplay near 60 fps on
     /// P-cores while still guarding long sessions.
+    /// Version 7 (2026-12-17, A/B suite: 09:14 QoS, 09:24 f6+f6-compute-open=0, 09:43 f5, 10:45 -dx11): moving
+    /// RenderThread 0 and RHIThread to utility QoS and GameThread/RHISubmissionThread to user-initiated cut D3D12 ECO-OFF
+    /// CPU power from 3.62 -> 3.20 W (54.2 -> 55.2 fps); neither fence-chain = 6 + f6-compute-open = 0 (54.6 fps) nor
+    /// fence-chain = 5 (54.3 fps) reduced heavy desert GPU time. Passing -dx11 via env.MADEIRA_CHILD_ARGS switches UE5 to
+    /// DXMT/SM5, cutting Metal passes/frame by ~45% (85 vs ~154) and holding 59.27 fps avg / 59.60 median / 59.30 p10
+    /// across 161 s at 2.80 W with 0 CLPC clamps over 622 J, 0 skipped presents, MetalFX 2.0x & HDR active, and clean
+    /// visuals; D3D12 settings stay as a tested fallback.
     static let pizzapocalypseDemo = GameRecommendation(
-        id: "pizzapocalypse-demo", title: "Pizzapocalypse: A Slice of Hope Demo", version: 6,
+        id: "pizzapocalypse-demo", title: "Pizzapocalypse: A Slice of Hope Demo", version: 7,
         config: """
         # Madeira's recommended settings for Pizzapocalypse: A Slice of Hope Demo.
         # Reset to Recommended, at the bottom of the game's settings, brings them back.
@@ -2431,7 +2438,8 @@ extension GameRecommendations {
         env.MADEIRA_ECO_NATIVE = 1
         env.MADEIRA_POWER_GOV_MW = 2600
         env.MADEIRA_POWER_GOV_BAND_MJ = 2500
-        env.MADEIRA_THREAD_QOS = Background Worker*=utility;Foreground Worker*=utility;BackgroundThreadPool*=utility;PSOPrecompilePool*=utility;IOThreadPool*=utility;UnknownThreadPool*=utility;Electra*=utility;FAsyncLoadingThread=utility;SlateLoadingThread*=utility
+        env.MADEIRA_THREAD_QOS = Background Worker*=utility;Foreground Worker*=utility;BackgroundThreadPool*=utility;PSOPrecompilePool*=utility;IOThreadPool*=utility;UnknownThreadPool*=utility;Electra*=utility;FAsyncLoadingThread=utility;SlateLoadingThread*=utility;RenderThread 0=utility;RHIThread=utility;GameThread=user-initiated;RHISubmissionThread=user-initiated
+        env.MADEIRA_CHILD_ARGS = PizzapocalypseSOH-Win64-Shipping.exe -dx11
         """)
 
     /// Glyphica: Typing Survival (Steam App ID 2400160). Ported on 2026-10-26 from the tested list for it in thebcd69's BCD
